@@ -2679,11 +2679,15 @@ def cmd_sync(args: argparse.Namespace) -> int:
             f"核对统计：一致 {ok_count} 处 | 跳过(未配置) {skipped_count} 处 | "
             f"落后 {len(outdated)} 处 | 需UI人工核对 {len(manual)} 处 | 台账待清理备份 {len(pending_backups)} 份"
         )
-        if not outdated and not manual and not csv_warning and not pending_backups and not moved_backups:
+        actionable = bool(outdated or manual or pending_backups or moved_backups)
+        if not actionable and not csv_warning:
             print(f"[预检通过] {summary}，全部与《通用更新登记》一致，无需更新。")
             return 0
-        header_tag = "[版本预检通过，另有备份台账提醒]" if (not outdated and not manual and not csv_warning) else "[预检发现待关注项]"
-        print(f"{header_tag} {summary}（只读检查，未修改或备份任何文件）：")
+        if not actionable:
+            print(f"[本端版本一致，但总表可能有未同步记录] {summary}（只读检查，未修改或备份任何文件）。")
+        else:
+            header_tag = "[版本预检通过，另有备份台账提醒]" if (not outdated and not manual and not csv_warning) else "[预检发现待关注项]"
+            print(f"{header_tag} {summary}（只读检查，未修改或备份任何文件）：")
 
         if outdated:
             print(f"\n=== 一、本机文件/版本落后项（{len(outdated)} 处） ===")
@@ -2719,7 +2723,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
                 print(f"  - [原路径未找到] [{mb['date']}] {mb['tool']} -> {mb['path']}")
                 print("    提示: 原路径未找到不等于已删除/失效，也可能是文件挪了位置；请核实后再更新《备份台账.csv》状态。")
 
-        print("请先向用户汇报以上更新内容、备份建议与待清理备份提醒，由用户决定是否备份、是否更新或清理后再执行。")
+        if actionable:
+            print("请先向用户汇报以上更新内容、备份建议与待清理备份提醒，由用户决定是否备份、是否更新或清理后再执行。")
 
     if args.fail_on_outdated and (outdated or csv_warning):
         return 2
@@ -2956,7 +2961,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_up.set_defaults(func=cmd_upgrade)
 
     # query
-    p_q = sub.add_parser("query", help="毫秒级检索已登记工具（省 95%+ 上下文 Token），并顺带探查本机 PATH")
+    p_q = sub.add_parser("query", help="毫秒级检索已登记工具（省 95％+ 上下文 Token），并顺带探查本机 PATH")
     p_q.add_argument("terms", nargs="*", help="检索关键词（多词为 AND 匹配；留空按序展示）")
     p_q.add_argument("--root", help="登记表根目录")
     p_q.add_argument("--category", help="按类别过滤")
