@@ -2265,8 +2265,19 @@ def normalize_rel_ignore(ignore_files: list[str] | None) -> set[str]:
     return out
 
 
-def collect_dir_hashes(directory: Path, ignore_files: list[str] | None = None) -> dict[str, str]:
+def _path_included(rel_low: str, include_set: set[str]) -> bool:
+    if not include_set:
+        return True
+    return rel_low in include_set or any(rel_low.startswith(inc + "/") for inc in include_set)
+
+
+def collect_dir_hashes(
+    directory: Path,
+    ignore_files: list[str] | None = None,
+    include_paths: list[str] | None = None,
+) -> dict[str, str]:
     ignore_set = normalize_rel_ignore(ignore_files)
+    include_set = normalize_rel_ignore(include_paths)
     result: dict[str, str] = {}
     if not directory.is_dir():
         return result
@@ -2278,21 +2289,26 @@ def collect_dir_hashes(directory: Path, ignore_files: list[str] | None = None) -
             full = Path(current) / fname
             rel = full.relative_to(directory).as_posix()
             rel_low = rel.lower()
-            if rel_low in ignore_set:
+            if not _path_included(rel_low, include_set) or rel_low in ignore_set:
                 continue
             h = hashlib.sha256(full.read_bytes()).hexdigest()
             result[rel_low] = h
     return result
 
 
-def compare_dir_sync(src_dir: Path, dst_dir: Path, ignore_files: list[str] | None = None) -> dict[str, Any]:
+def compare_dir_sync(
+    src_dir: Path,
+    dst_dir: Path,
+    ignore_files: list[str] | None = None,
+    include_paths: list[str] | None = None,
+) -> dict[str, Any]:
     if not src_dir.is_dir():
         return {"status": "outdated", "current": "真源原路径未找到（请先核查是否挪位置）", "expected": "与真源一致", "missing": True}
     if not dst_dir.is_dir():
         return {"status": "outdated", "current": "目标原路径未找到（请先核查是否挪位置）", "expected": "与真源一致", "missing": True}
 
-    src_map = collect_dir_hashes(src_dir, ignore_files)
-    dst_map = collect_dir_hashes(dst_dir, ignore_files)
+    src_map = collect_dir_hashes(src_dir, ignore_files, include_paths)
+    dst_map = collect_dir_hashes(dst_dir, ignore_files, include_paths)
     missing = sum(1 for k in src_map if k not in dst_map)
     diff = sum(1 for k, v in src_map.items() if k in dst_map and dst_map[k] != v)
     extra = sum(1 for k in dst_map if k not in src_map)
@@ -2306,9 +2322,15 @@ def compare_dir_sync(src_dir: Path, dst_dir: Path, ignore_files: list[str] | Non
     }
 
 
-def safe_mirror_dir(src_dir: Path, dst_dir: Path, ignore_files: list[str] | None = None) -> None:
-    """Mirror src_dir -> dst_dir while strictly preserving ignore_files and skipping excluded dirs."""
+def safe_mirror_dir(
+    src_dir: Path,
+    dst_dir: Path,
+    ignore_files: list[str] | None = None,
+    include_paths: list[str] | None = None,
+) -> None:
+    """Mirror src_dir -> dst_dir while strictly preserving ignore_files and honoring include_paths."""
     ignore_set = normalize_rel_ignore(ignore_files)
+    include_set = normalize_rel_ignore(include_paths)
     dst_dir.mkdir(parents=True, exist_ok=True)
     src_rels: set[str] = set()
 
@@ -2319,14 +2341,15 @@ def safe_mirror_dir(src_dir: Path, dst_dir: Path, ignore_files: list[str] | None
                 continue
             sfile = Path(current) / fname
             rel = sfile.relative_to(src_dir).as_posix()
-            if rel.lower() in ignore_set:
+            rel_low = rel.lower()
+            if not _path_included(rel_low, include_set) or rel_low in ignore_set:
                 continue
-            src_rels.add(rel.lower())
+            src_rels.add(rel_low)
             dfile = dst_dir / rel
             dfile.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(sfile, dfile)
 
-    # Remove stale files in dst_dir that are no longer in src_dir (never touching ignore_files)
+    # Remove stale files in dst_dir that are no longer in src_dir (never touching ignore_files or outside include_paths)
     for current, dirs, files in os.walk(dst_dir, topdown=False):
         rel_dir = Path(current).relative_to(dst_dir)
         if any(part in DIR_SYNC_EXCLUDE_DIRS for part in rel_dir.parts):
@@ -2336,9 +2359,10 @@ def safe_mirror_dir(src_dir: Path, dst_dir: Path, ignore_files: list[str] | None
                 continue
             dfile = Path(current) / fname
             rel = dfile.relative_to(dst_dir).as_posix()
-            if rel.lower() in ignore_set:
+            rel_low = rel.lower()
+            if not _path_included(rel_low, include_set) or rel_low in ignore_set:
                 continue
-            if rel.lower() not in src_rels:
+            if rel_low not in src_rels:
                 dfile.unlink(missing_ok=True)
         for d in dirs:
             if d in DIR_SYNC_EXCLUDE_DIRS:
@@ -2376,7 +2400,12 @@ def check_sync_target(item: dict[str, Any], target: dict[str, Any]) -> dict[str,
         src_raw = str(target.get("source_path") or item.get("source_path") or "")
         if not src_raw:
             return {"status": "outdated", "current": "未配置 source_path", "expected": "与真源一致", "missing": True}
-        return compare_dir_sync(Path(expand_path_str(src_raw)), Path(expanded), target.get("ignore_files"))
+        return compare_dir_sync(
+            Path(expand_path_str(src_raw)),
+            Path(expanded),
+            target.get("ignore_files"),
+            target.get("include_paths"),
+        )
 
     if ttype == "file_exists":
         exists = bool(path_obj and path_obj.exists())
@@ -2548,7 +2577,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
                     if not src_dir.is_dir():
                         print(f"  [失败] 真源原路径未找到：{src_dir}（请先核查是否挪位置）", file=sys.stderr)
                         continue
-                    safe_mirror_dir(src_dir, dst_dir, t.get("ignore_files"))
+                    safe_mirror_dir(src_dir, dst_dir, t.get("ignore_files"), t.get("include_paths"))
                     print(f"  [已安全镜像同步] {src_dir} -> {dst_dir}")
                     applied += 1
                 elif ttype in ("regex", "regex_optional") and t.get("replace_template"):
@@ -3066,13 +3095,25 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _configure_stdio_utf8() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _configure_stdio_utf8()
     parser = build_parser()
     args = parser.parse_args(argv)
     return int(args.func(args))
 
 
 if __name__ == "__main__":
+    _configure_stdio_utf8()
     try:
         raise SystemExit(main())
     except (OSError, ValueError, csv.Error, json.JSONDecodeError) as exc:
