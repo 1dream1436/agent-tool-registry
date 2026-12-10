@@ -17,6 +17,7 @@
   <img src="https://img.shields.io/badge/dependencies-zero%20(stdlib%20only)-brightgreen.svg" alt="Zero Dependencies">
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg" alt="Cross-Platform">
   <a href="https://agentskills.io"><img src="https://img.shields.io/badge/Agent%20Skills-open%20standard-8A2BE2.svg" alt="Agent Skills Open Standard"></a>
+  <a href="https://github.com/1dream1436/agent-tool-registry/actions/workflows/ci.yml"><img src="https://github.com/1dream1436/agent-tool-registry/actions/workflows/ci.yml/badge.svg" alt="CI Status"></a>
 </p>
 
 > **Never move a single existing file on your machine — let every AI Agent remember what tools you already installed, how to invoke them, and every gotcha you already hit.**  
@@ -179,6 +180,7 @@ agent-tool-registry/
 │   ├── toolreg.py                       # Single-file zero-dependency Python 3.10+ engine (v2.0.0)
 │   └── test_registry.py                 # 29-case adversarial end-to-end test suite
 └── .github/
+    ├── workflows/ci.yml                 # Cross-platform CI (Ubuntu / Windows / macOS × Python 3.10 & 3.12)
     ├── ISSUE_TEMPLATE/                  # Bilingual bug report & feature request templates
     └── pull_request_template.md         # Bilingual PR template
 ```

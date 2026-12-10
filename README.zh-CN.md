@@ -17,6 +17,7 @@
   <img src="https://img.shields.io/badge/dependencies-zero%20(stdlib%20only)-brightgreen.svg" alt="Zero Dependencies">
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg" alt="Cross-Platform">
   <a href="https://agentskills.io"><img src="https://img.shields.io/badge/Agent%20Skills-open%20standard-8A2BE2.svg" alt="Agent Skills Open Standard"></a>
+  <a href="https://github.com/1dream1436/agent-tool-registry/actions/workflows/ci.yml"><img src="https://github.com/1dream1436/agent-tool-registry/actions/workflows/ci.yml/badge.svg" alt="CI Status"></a>
 </p>
 
 > **不搬动你电脑里的任何一个文件，让所有 AI Agent 记住你装过什么工具、怎么调用、踩过哪些坑。**  
@@ -177,6 +178,7 @@ agent-tool-registry/
 │   ├── toolreg.py                       # 单文件零依赖 Python 3.10+ 引擎（v2.0.0）
 │   └── test_registry.py                 # 29 项自动化对抗测试套件
 └── .github/
+    ├── workflows/ci.yml                 # 跨平台 CI（Ubuntu / Windows / macOS × Python 3.10 & 3.12）
     ├── ISSUE_TEMPLATE/                  # 英汉双语 Bug 反馈与功能建议模板
     └── pull_request_template.md         # 英汉双语 PR 模板
 ```
