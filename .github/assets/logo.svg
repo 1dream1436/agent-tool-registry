@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <defs>
+    <!-- Final Chosen Logo: Option C (Notion / Swiss Editorial Ink Mark) -->
+    <linearGradient id="cPaper" x1="128" y1="12" x2="128" y2="244" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDFCF9"/>
+      <stop offset="100%" stop-color="#F5F3EE"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="56" fill="url(#cPaper)" stroke="#18181B" stroke-width="6"/>
+  <g stroke="#18181B" stroke-width="12" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M56 72 C56 62 64 54 74 54 H116 L132 72 H182 C192 72 200 80 200 90 V184 C200 194 192 202 182 202 H74 C64 202 56 194 56 184 V72 Z" fill="#FFFFFF"/>
+    <line x1="94" y1="74" x2="94" y2="200"/>
+    <line x1="120" y1="116" x2="174" y2="116"/>
+    <line x1="120" y1="146" x2="156" y2="146"/>
+  </g>
+  <circle cx="168" cy="172" r="12" fill="#E11D48"/>
+</svg>

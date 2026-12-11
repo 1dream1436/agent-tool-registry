@@ -1,4 +1,8 @@
-# agent-tool-registry
+<p align="center">
+  <img src=".github/assets/logo.svg" alt="agent-tool-registry logo" width="128" height="128" />
+</p>
+
+<h1 align="center">agent-tool-registry</h1>
 
 <p align="center">
   <strong>Lightweight, zero-dependency, non-intrusive local tool registry &amp; Agent Skill for AI coding agents.</strong><br/>

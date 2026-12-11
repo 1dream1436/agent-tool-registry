@@ -1,4 +1,8 @@
-# agent-tool-registry
+<p align="center">
+  <img src=".github/assets/logo.svg" alt="agent-tool-registry logo" width="128" height="128" />
+</p>
+
+<h1 align="center">agent-tool-registry</h1>
 
 <p align="center">
   <strong>轻量、零侵入、单文件零依赖的本机 AI Agent 工具登记体系与开放标准 Skill。</strong><br/>
