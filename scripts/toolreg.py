@@ -5,7 +5,9 @@ Pure Python 3.10+ standard library only. Cross-platform (Windows / macOS / Linux
 Subcommands:
   init          Initialize a new self-contained registry from scratch (sync enabled by default)
   upgrade       Upgrade an existing registry's embedded toolreg.py engine without touching data
-  query         Fast token-saving lookup in the index (+ optional PATH check)
+  query         High-recall low-token lookup (+ PATH check + auto-fallback capability catalog)
+  catalog       Compact category-grouped capability index with configurable expansion & folding
+  show          Show full tool metadata and optional live path check for one or more IDs
   register      Register one tool (or --batch JSON/CSV) with metadata probing & rollback
   update        Atomically update/retire/rename an existing entry without hand-editing CSV
   rebuild       Validate master CSV and rebuild CSV/Markdown indexes (with 5-group rolling backup)
@@ -35,7 +37,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
 
-ENGINE_VERSION = "2.0.0"
+ENGINE_VERSION = "2.1.0"
+DEFAULT_CATALOG_EXPAND_LIMIT = 200
 
 FIELDS = [
     "ID",
@@ -618,73 +621,611 @@ def rebuild_registry(
 
 
 # ---------------------------------------------------------------------------
-# Engine 2: Fast Token-Saving Query
+# Engine 2: High-Recall Query, Compact Capability Catalog & Show
 # ---------------------------------------------------------------------------
+
+CAPABILITY_SYNONYM_GROUPS: tuple[tuple[str, ...], ...] = (
+    # Video / GIF / Transcoding / Editing
+    ("ffmpeg", "video", "gif", "mp4", "mkv", "webm", "视频", "动图", "压制", "转码", "剪辑", "录屏", "音视频", "字幕", "截帧"),
+    # Audio / Speech / TTS / ASR / SFX
+    ("audio", "tts", "asr", "stt", "whisper", "voice", "speech", "sfx", "mp3", "wav", "音频", "配音", "语音", "人声", "音效", "朗读", "转写"),
+    # PDF / OCR / Document / Paper
+    ("pdf", "ocr", "doc", "docx", "markdown", "pandoc", "latex", "paper", "epub", "文档", "论文", "扫描", "识别", "电子书", "排版"),
+    # Download / Crawl / Scrape / Fetch
+    ("download", "yt-dlp", "ytdlp", "crawl", "scrape", "scraper", "spider", "fetch", "wget", "curl", "下载", "抓取", "爬虫", "采集"),
+    # 3D / Modeling / Rendering
+    ("3d", "blender", "three", "threejs", "webgl", "mesh", "gltf", "glb", "render", "建模", "渲染", "三维", "模型"),
+    # Image / Design / Screenshot / Upscale
+    ("image", "img", "png", "jpg", "webp", "svg", "pillow", "imagemagick", "upscale", "图片", "图像", "修图", "抠图", "超分", "绘图", "截图"),
+    # Browser / Automation / Web Testing
+    ("browser", "playwright", "puppeteer", "selenium", "chrome", "cdp", "headless", "浏览器", "自动化", "网页", "无头"),
+    # Office / Spreadsheet / Slides
+    ("excel", "xlsx", "csv", "ppt", "pptx", "word", "office", "表格", "幻灯片", "演示"),
+    # Compression / Archive
+    ("zip", "7z", "7zip", "rar", "tar", "unzip", "archive", "解压", "压缩", "归档"),
+    # Database / SQL
+    ("sql", "sqlite", "postgres", "mysql", "database", "数据库", "查询"),
+    # Git / VCS / GitHub
+    ("git", "github", "gh", "repo", "仓库", "版本控制"),
+    # Container / Virtualization
+    ("docker", "podman", "container", "k8s", "容器", "镜像"),
+    # Proxy / Network / Tunnel
+    ("proxy", "vpn", "tunnel", "frp", "ngrok", "clash", "代理", "穿透", "抓包"),
+    # Package / Python / Node Runtime
+    ("uv", "pip", "python", "conda", "venv", "node", "npm", "pnpm", "bun", "包管理", "运行时"),
+    # Search / Files / Grep
+    ("ripgrep", "rg", "fd", "fzf", "everything", "search", "grep", "搜索", "全文检索", "查找"),
+    # MCP / Skill / Agent / Plugin
+    ("mcp", "skill", "agent", "plugin", "技能", "插件", "协议"),
+    # Local AI / LLM / Image Gen
+    ("ollama", "llm", "vllm", "llama", "comfyui", "推理", "生图", "大模型"),
+)
+
+
+def _is_ascii_token(token: str) -> bool:
+    return all(ord(ch) < 128 for ch in token)
+
+
+def _build_synonym_index() -> dict[str, set[str]]:
+    index: dict[str, set[str]] = {}
+    for group in CAPABILITY_SYNONYM_GROUPS:
+        gset = set(group)
+        for token in group:
+            index.setdefault(token, set()).update(gset - {token})
+    return index
+
+
+SYNONYM_INDEX: dict[str, set[str]] = _build_synonym_index()
+
+
+def expand_term_synonyms(term: str) -> set[str]:
+    """Expand a single lowercase query term via zero-dep CN/EN capability synonyms."""
+    syns: set[str] = set()
+    if term in SYNONYM_INDEX:
+        syns.update(SYNONYM_INDEX[term])
+    # For compound Chinese phrases (or hyphen/slash combos), also expand embedded tokens safely
+    for token, related in SYNONYM_INDEX.items():
+        if token == term or len(token) < 2:
+            continue
+        if _is_ascii_token(token):
+            # Strict word boundary for ASCII so 'gif' does not match inside 'gifski', 'git' not in 'digital'
+            if re.search(rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])", term):
+                syns.add(token)
+                syns.update(related)
+        else:
+            if token in term:
+                syns.add(token)
+                syns.update(related)
+    syns.discard(term)
+    return syns
+
+
+def _token_in_blob(token: str, blob: str) -> bool:
+    if not token or not blob:
+        return False
+    if _is_ascii_token(token) and len(token) <= 3:
+        return bool(re.search(rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])", blob))
+    return token in blob
+
+
+def load_index_or_master_rows(root: Path) -> list[dict[str, str]]:
+    idx_path = root / "01_工具索引" / "通用工具总索引.csv"
+    src_path = idx_path if idx_path.is_file() else (root / "02_登记明细" / "工具登记主表.csv")
+    with src_path.open(encoding="utf-8-sig", newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def id_sort_key(row: dict[str, str]) -> tuple[int, str]:
+    rid = row.get("ID", "")
+    return (int(rid[1:]) if re.fullmatch(r"T\d+", rid) else 999999, rid)
+
+
+def live_check_row_path(row: dict[str, str]) -> str:
+    raw = expand_path_str(row.get("检查路径", "") or row.get("主入口路径", ""))
+    if raw.startswith(("http://", "https://")):
+        return "远程资源"
+    if raw and Path(raw).is_absolute():
+        try:
+            return "存在" if Path(raw).exists() else "未找到（先排查是否挪位置或升级换目录）"
+        except OSError as exc:
+            return f"无法检查：{type(exc).__name__}"
+    return "非独立路径"
+
+
+def _visual_units(text: str) -> float:
+    return sum(1.0 if ord(ch) > 127 else 0.5 for ch in text)
+
+
+def summarize_purpose(purpose: str, max_units: float = 18.0) -> str:
+    """Deterministically compress a tool purpose into <=18 CJK-equivalent units."""
+    cleaned = re.sub(r"\s+", " ", (purpose or "")).strip().replace("|", "/")
+    if not cleaned:
+        return ""
+    # Strip weak Chinese leading filler if plenty of substance remains
+    stripped = re.sub(r"^(?:主要)?(?:用于|用来)\s*", "", cleaned)
+    if _visual_units(stripped) >= 4.0:
+        cleaned = stripped
+    # Prefer the first sentence/clause when multi-sentence
+    first_clause = re.split(r"[。；;]", cleaned, maxsplit=1)[0].strip()
+    if first_clause and _visual_units(first_clause) >= 4.0:
+        cleaned = first_clause
+    if _visual_units(cleaned) <= max_units:
+        return cleaned.rstrip("，,、：: ")
+
+    # Drop trailing parenthetical note if prefix alone is descriptive
+    no_paren = re.sub(r"\s*[（(][^（）()]*[）)]\s*$", "", cleaned).strip()
+    if no_paren and _visual_units(no_paren) >= 6.0 and _visual_units(no_paren) <= max_units:
+        return no_paren.rstrip("，,、：: ")
+
+    budget = max_units - 1.0  # reserve 1 unit for ellipsis '…'
+    units = 0.0
+    cut = 0
+    for idx, ch in enumerate(cleaned):
+        w = 1.0 if ord(ch) > 127 else 0.5
+        if units + w > budget:
+            break
+        units += w
+        cut = idx + 1
+
+    snippet = cleaned[:cut]
+    # Avoid cutting mid-ASCII-word
+    if cut < len(cleaned) and cleaned[cut - 1 : cut].isascii() and cleaned[cut - 1 : cut].isalnum() and cleaned[cut].isalnum():
+        last_sep = max(snippet.rfind(" "), snippet.rfind("/"), snippet.rfind("-"), snippet.rfind("、"), snippet.rfind("，"))
+        if last_sep >= 0 and _visual_units(snippet[:last_sep]) >= 6.0:
+            snippet = snippet[:last_sep]
+
+    # Avoid dangling unclosed bracket
+    for open_b, close_b in (("（", "）"), ("(", ")")):
+        if snippet.count(open_b) > snippet.count(close_b):
+            pos = snippet.rfind(open_b)
+            if pos > 0 and _visual_units(snippet[:pos]) >= 6.0:
+                snippet = snippet[:pos]
+
+    snippet = snippet.rstrip("，,、：: /(-（与和及")
+    if not snippet:
+        snippet = cleaned[: max(1, cut)]
+    return snippet + "…"
+
+
+def resolve_catalog_expand_limit(root: Path, cli_override: int | None) -> int:
+    """Resolve catalog expand limit: CLI --max-expand > registry.config.json > default 200."""
+    if cli_override is not None:
+        return max(0, int(cli_override))
+    cfg = load_config(root)
+    raw = cfg.get("catalog_expand_limit")
+    if raw is not None:
+        try:
+            val = int(raw)
+            if val >= 0:
+                return val
+        except (TypeError, ValueError):
+            pass
+    return DEFAULT_CATALOG_EXPAND_LIMIT
+
+
+def format_catalog_entry(row: dict[str, str], include_status: bool = False) -> str:
+    rid = row.get("ID", "").strip()
+    name = row.get("名称", "").strip().replace("|", "/")
+    status = status_of(row)
+    status_tag = f"[{status}]" if include_status and status != "在用" else ""
+    summary = summarize_purpose(row.get("用途", ""))
+    if summary:
+        return f"{rid} {name}{status_tag}({summary})"
+    return f"{rid} {name}{status_tag}"
+
+
+def build_catalog_data(
+    root: Path,
+    rows: list[dict[str, str]],
+    *,
+    category_filters: list[str] | None = None,
+    max_expand: int | None = None,
+    full: bool = False,
+    include_all: bool = False,
+) -> dict[str, Any]:
+    filters = [c.strip() for c in (category_filters or []) if c and c.strip()]
+    filters_low = [c.lower() for c in filters]
+    expand_limit = resolve_catalog_expand_limit(root, max_expand)
+
+    filtered: list[dict[str, str]] = []
+    for row in sorted(rows, key=id_sort_key):
+        if not include_all and not is_active(row):
+            continue
+        cat = row.get("类别", "").strip() or "未分类"
+        if filters_low and not any(f in cat.lower() for f in filters_low):
+            continue
+        filtered.append(row)
+
+    grouped: dict[str, list[dict[str, str]]] = {}
+    for row in filtered:
+        cat = row.get("类别", "").strip() or "未分类"
+        grouped.setdefault(cat, []).append(row)
+
+    folded = (not full) and (not filters_low) and (len(filtered) > expand_limit)
+    categories_out: list[dict[str, Any]] = []
+    for cat, items in grouped.items():
+        count = len(items)
+        # When folded, inline small/fragmented categories (1-2 tools) so singleton categories never become blind spots
+        expanded = (not folded) or (count <= 2)
+        item_dicts: list[dict[str, str]] = []
+        entries: list[str] = []
+        if expanded:
+            for row in items:
+                summary = summarize_purpose(row.get("用途", ""))
+                entry_obj = {
+                    "id": row["ID"],
+                    "name": row["名称"],
+                    "summary": summary,
+                }
+                if include_all:
+                    entry_obj["status"] = status_of(row)
+                item_dicts.append(entry_obj)
+                entries.append(format_catalog_entry(row, include_status=include_all))
+        cat_rec: dict[str, Any] = {
+            "category": cat,
+            "count": count,
+            "expanded": expanded,
+            "items": item_dicts,
+            "entries": entries,
+        }
+        if not expanded:
+            cat_rec["expand_cmd"] = f'toolreg catalog --category "{cat}"'
+        categories_out.append(cat_rec)
+
+    return {
+        "total_indexed": len(rows),
+        "total_shown": len(filtered),
+        "active_only": not include_all,
+        "expand_limit": expand_limit,
+        "folded": folded,
+        "category_filters": filters,
+        "categories": categories_out,
+    }
+
+
+def compact_fallback_catalog(catalog_data: dict[str, Any]) -> dict[str, Any]:
+    """Return a token-compact structured catalog for query --json fallback."""
+    cats = []
+    for c in catalog_data["categories"]:
+        rec: dict[str, Any] = {
+            "category": c["category"],
+            "count": c["count"],
+            "expanded": c["expanded"],
+        }
+        if c["expanded"]:
+            rec["entries"] = c["entries"]
+        else:
+            rec["expand_cmd"] = c.get("expand_cmd", f'toolreg catalog --category "{c["category"]}"')
+        cats.append(rec)
+    return {
+        "total_shown": catalog_data["total_shown"],
+        "expand_limit": catalog_data["expand_limit"],
+        "folded": catalog_data["folded"],
+        "hint": "Use `toolreg show <ID...>` for full details or `toolreg catalog --category <kw>` to expand a folded category.",
+        "categories": cats,
+    }
+
+
+def render_catalog_text(catalog_data: dict[str, Any], *, is_fallback: bool = False) -> str:
+    total = catalog_data["total_shown"]
+    cats = catalog_data["categories"]
+    filters = catalog_data["category_filters"]
+    folded = catalog_data["folded"]
+    expand_limit = catalog_data["expand_limit"]
+    scope_note = "在用" if catalog_data["active_only"] else "全部"
+
+    if total == 0:
+        if filters:
+            return f"工具能力目录：无匹配条目（类别筛选：{' / '.join(filters)}）。"
+        return "工具能力目录：暂无已登记工具。"
+
+    lines: list[str] = []
+    prefix = "自动附带紧凑能力目录" if is_fallback else "工具能力目录"
+    if folded:
+        lines.append(
+            f"{prefix}（已折叠：共 {total} 条{scope_note} > 展开上限 {expand_limit}，共 {len(cats)} 类；"
+            f"展开某类用 `catalog --category <关键词>`，全展开加 `--full`）："
+        )
+    else:
+        filter_note = f"，筛选：{' / '.join(filters)}" if filters else ""
+        lines.append(
+            f"{prefix}（共 {total} 条{scope_note}，{len(cats)} 类{filter_note}；查看详情用 `toolreg show <ID>`）："
+        )
+
+    for c in cats:
+        cat_name = c["category"]
+        count = c["count"]
+        if not folded:
+            lines.append(f"[{cat_name}] " + " | ".join(c["entries"]))
+        elif c["expanded"]:
+            # 1-2 tool fragmented category printed inline on the summary line
+            lines.append(f"[{cat_name}] ({count}条) " + " | ".join(c["entries"]))
+        else:
+            lines.append(f"[{cat_name}] ({count}条) -> toolreg catalog --category {cat_name}")
+    return "\n".join(lines)
+
+
+def cmd_catalog(args: argparse.Namespace) -> int:
+    root = resolve_root(args.root)
+    rows = load_index_or_master_rows(root)
+    data = build_catalog_data(
+        root,
+        rows,
+        category_filters=args.category,
+        max_expand=args.max_expand,
+        full=args.full,
+        include_all=args.all,
+    )
+    if args.json:
+        json_out = {
+            "total_indexed": data["total_indexed"],
+            "total_shown": data["total_shown"],
+            "active_only": data["active_only"],
+            "expand_limit": data["expand_limit"],
+            "folded": data["folded"],
+            "category_filters": data["category_filters"],
+            "categories": [
+                {
+                    "category": c["category"],
+                    "count": c["count"],
+                    "expanded": c["expanded"],
+                    "items": c["items"],
+                    **({"expand_cmd": c["expand_cmd"]} if not c["expanded"] else {}),
+                }
+                for c in data["categories"]
+            ],
+        }
+        print(json.dumps(json_out, ensure_ascii=False, indent=2))
+        return 0
+
+    print(render_catalog_text(data))
+    return 0
+
+
+def cmd_show(args: argparse.Namespace) -> int:
+    root = resolve_root(args.root)
+    master_path = root / "02_登记明细" / "工具登记主表.csv"
+    idx_path = root / "01_工具索引" / "通用工具总索引.csv"
+
+    idx_checks: dict[str, str] = {}
+    if idx_path.is_file():
+        with idx_path.open(encoding="utf-8-sig", newline="") as handle:
+            for r in csv.DictReader(handle):
+                idx_checks[r.get("ID", "").strip().upper()] = r.get("本次路径检查", "")
+
+    src_path = master_path if master_path.is_file() else idx_path
+    with src_path.open(encoding="utf-8-sig", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+
+    by_id = {r.get("ID", "").strip().upper(): r for r in rows}
+
+    requested: list[str] = []
+    for raw in args.ids:
+        for part in re.split(r"[\s,]+", raw.strip()):
+            if part:
+                norm = part.upper()
+                if norm not in requested:
+                    requested.append(norm)
+
+    found_items: list[dict[str, Any]] = []
+    not_found: list[str] = []
+    for rid in requested:
+        row = by_id.get(rid)
+        if row is None:
+            not_found.append(rid)
+            continue
+        pchk = live_check_row_path(row) if args.check_path else (idx_checks.get(rid) or row.get("本次路径检查", "") or live_check_row_path(row))
+        found_items.append(
+            {
+                "id": row.get("ID", ""),
+                "name": row.get("名称", ""),
+                "category": row.get("类别", ""),
+                "version": row.get("登记版本", ""),
+                "status": status_of(row),
+                "purpose": row.get("用途", ""),
+                "install_path": row.get("安装或下载路径", ""),
+                "path": row.get("主入口路径", ""),
+                "entry": row.get("调用入口", ""),
+                "verified_status": row.get("历史验证状态", ""),
+                "check_date": row.get("检查日期", ""),
+                "detail": row.get("详细说明", ""),
+                "notes": row.get("限制与注意", ""),
+                "keywords": row.get("搜索关键词", ""),
+                "check_path": row.get("检查路径", ""),
+                "non_path_note": row.get("非路径说明", ""),
+                "task": row.get("任务", ""),
+                "nav_keywords": row.get("导航关键词", ""),
+                "path_check": pchk,
+                "live_checked": bool(args.check_path),
+            }
+        )
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "requested": requested,
+                    "found": len(found_items),
+                    "items": found_items,
+                    "not_found": not_found,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0 if found_items else 1
+
+    for item in found_items:
+        chk_label = "实时检查" if item["live_checked"] else "索引记录"
+        print(f"=== [{item['id']}] {item['name']} (v{item['version']} | {item['category']} | {item['status']}) ===")
+        if item["purpose"]:
+            print(f"  用途：{item['purpose']}")
+        print(f"  主入口路径：{item['path']}  [{chk_label}：{item['path_check']}]")
+        if item["install_path"] and item["install_path"] != item["path"]:
+            print(f"  安装路径：{item['install_path']}")
+        if item["check_path"]:
+            print(f"  检查路径：{item['check_path']}")
+        if item["non_path_note"]:
+            print(f"  非路径说明：{item['non_path_note']}")
+        if item["entry"]:
+            print(f"  调用入口：{item['entry']}")
+        if item["notes"]:
+            print(f"  限制与注意：{item['notes']}")
+        if item["verified_status"]:
+            print(f"  历史验证：{item['verified_status']}")
+        if item["check_date"]:
+            print(f"  检查日期：{item['check_date']}")
+        if item["keywords"]:
+            print(f"  搜索关键词：{item['keywords']}")
+        print(f"  详细说明：{item['detail']}")
+
+    if not_found:
+        print(f"未找到编号：{', '.join(not_found)}", file=sys.stderr if not found_items else sys.stdout)
+    return 0 if found_items else 1
+
+
+def _score_query_row(row: dict[str, str], terms: list[str], term_syns: list[set[str]]) -> tuple[int, int, int, bool]:
+    """Return (score, direct_matched_terms, any_matched_terms, strong_direct_hit)."""
+    id_low = row.get("ID", "").lower()
+    name_low = row.get("名称", "").lower()
+    kw_low = row.get("搜索关键词", "").lower()
+    cat_low = row.get("类别", "").lower()
+    purpose_low = row.get("用途", "").lower()
+    entry_low = row.get("调用入口", "").lower()
+    notes_low = row.get("限制与注意", "").lower()
+    path_low = row.get("主入口路径", "").lower()
+
+    score = 0
+    direct_matched = 0
+    any_matched = 0
+    strong_direct = False
+
+    for term, syns in zip(terms, term_syns):
+        term_direct_score = 0
+        if term == id_low or term == name_low:
+            term_direct_score += 120
+            strong_direct = True
+        elif term in name_low:
+            term_direct_score += 50
+            strong_direct = True
+        if term in kw_low:
+            term_direct_score += 30
+            strong_direct = True
+        if term in cat_low:
+            term_direct_score += 18
+            strong_direct = True
+        if term in purpose_low:
+            term_direct_score += 16
+            strong_direct = True
+        if term in entry_low:
+            term_direct_score += 8
+        if term in notes_low or term in path_low:
+            term_direct_score += 5
+
+        if term_direct_score > 0:
+            direct_matched += 1
+            any_matched += 1
+            score += term_direct_score
+            continue
+
+        # Lightweight synonym expansion (strictly lower weight than direct hits; never match notes/path)
+        syn_best = 0
+        syn_hits = 0
+        for syn in syns:
+            s_val = 0
+            if _token_in_blob(syn, name_low) or _token_in_blob(syn, kw_low):
+                s_val = 10
+            elif _token_in_blob(syn, cat_low) or _token_in_blob(syn, purpose_low):
+                s_val = 8
+            elif _token_in_blob(syn, entry_low):
+                s_val = 4
+            if s_val > 0:
+                syn_hits += 1
+                if s_val > syn_best:
+                    syn_best = s_val
+        if syn_best > 0:
+            any_matched += 1
+            score += min(14, syn_best + min(2, syn_hits - 1) * 2)
+
+    if any_matched == 0:
+        return 0, 0, 0, False
+
+    n_terms = len(terms)
+    if n_terms > 1:
+        if direct_matched == n_terms:
+            score += 200
+        elif any_matched == n_terms:
+            score += 80
+        else:
+            score += direct_matched * 15
+
+    return score, direct_matched, any_matched, strong_direct
 
 
 def cmd_query(args: argparse.Namespace) -> int:
     root = resolve_root(args.root)
-    idx_path = root / "01_工具索引" / "通用工具总索引.csv"
-    src_path = idx_path if idx_path.is_file() else (root / "02_登记明细" / "工具登记主表.csv")
-    with src_path.open(encoding="utf-8-sig", newline="") as handle:
-        rows = list(csv.DictReader(handle))
+    rows = load_index_or_master_rows(root)
 
-    terms = [t.lower() for t in args.terms if t.strip()]
+    terms: list[str] = []
+    for raw in args.terms:
+        for tok in raw.split():
+            tok_low = tok.strip().lower()
+            if tok_low:
+                terms.append(tok_low)
     category_filter = (args.category or "").strip().lower()
     active_only = not args.all
 
-    scored: list[tuple[int, dict[str, str]]] = []
+    term_syns = [expand_term_synonyms(t) for t in terms]
+    scored: list[tuple[int, int, int, bool, dict[str, str]]] = []
     for row in rows:
         if active_only and not is_active(row):
             continue
         if category_filter and category_filter not in row.get("类别", "").lower():
             continue
         if not terms:
-            scored.append((1, row))
+            scored.append((1, 0, 0, True, row))
             continue
 
-        score = 0
-        id_low = row.get("ID", "").lower()
-        name_low = row.get("名称", "").lower()
-        kw_low = row.get("搜索关键词", "").lower()
-        cat_low = row.get("类别", "").lower()
-        purpose_low = row.get("用途", "").lower()
-        entry_low = row.get("调用入口", "").lower()
-        notes_low = row.get("限制与注意", "").lower()
-        path_low = row.get("主入口路径", "").lower()
-        all_blob = " ".join((id_low, name_low, kw_low, cat_low, purpose_low, entry_low, notes_low, path_low))
+        score, direct_matched, any_matched, strong_direct = _score_query_row(row, terms, term_syns)
+        if score > 0:
+            scored.append((score, direct_matched, any_matched, strong_direct, row))
 
-        matched_all = True
-        for term in terms:
-            if term not in all_blob:
-                matched_all = False
-                break
-            if term == id_low or term == name_low:
-                score += 100
-            elif term in name_low:
-                score += 40
-            if term in kw_low:
-                score += 20
-            if term in cat_low or term in purpose_low:
-                score += 10
-            if term in entry_low or term in notes_low or term in path_low:
-                score += 5
-        if matched_all and score > 0:
-            scored.append((score, row))
+    scored.sort(key=lambda item: (-item[0], -item[1], -item[2], id_sort_key(item[4])))
+    hits = [item[4] for item in scored[: max(1, args.limit)]]
 
-    scored.sort(key=lambda item: (-item[0], int(item[1]["ID"][1:]) if re.fullmatch(r"T\d+", item[1]["ID"]) else 999999))
-    hits = [row for _, row in scored[: max(1, args.limit)]]
+    # Determine auto-fallback to compact capability catalog
+    fallback_triggered = False
+    fallback_reason = ""
+    fallback_cat_data: dict[str, Any] | None = None
+    if terms and not args.no_fallback:
+        if not scored:
+            fallback_triggered = True
+            fallback_reason = "zero_hit"
+        else:
+            top_score, top_direct, top_any, top_strong, _ = scored[0]
+            if len(terms) == 1:
+                if not top_strong:
+                    fallback_triggered = True
+                    fallback_reason = "low_confidence"
+            else:
+                if (not top_strong) or (top_any < len(terms) and top_score < 120):
+                    fallback_triggered = True
+                    fallback_reason = "low_confidence"
+
+    if fallback_triggered:
+        fallback_cat_data = build_catalog_data(
+            root,
+            rows,
+            category_filters=[],
+            max_expand=args.max_expand,
+            full=False,
+            include_all=args.all,
+        )
 
     live_checks: dict[str, str] = {}
     if args.check_path:
         for row in hits:
-            raw = expand_path_str(row.get("检查路径", "") or row.get("主入口路径", ""))
-            if raw.startswith(("http://", "https://")):
-                live_checks[row["ID"]] = "远程资源"
-            elif raw and Path(raw).is_absolute():
-                live_checks[row["ID"]] = "存在" if Path(raw).exists() else "未找到（先排查是否挪位置或升级换目录）"
-            else:
-                live_checks[row["ID"]] = "非独立路径"
+            live_checks[row["ID"]] = live_check_row_path(row)
 
     # Also check local PATH for direct command hits when searching specific terms
     path_hits: list[dict[str, str]] = []
@@ -719,6 +1260,9 @@ def cmd_query(args: argparse.Namespace) -> int:
                     "returned": len(out_hits),
                     "hits": out_hits,
                     "local_path_hits": path_hits,
+                    "fallback_triggered": fallback_triggered,
+                    "fallback_reason": fallback_reason,
+                    "fallback_catalog": compact_fallback_catalog(fallback_cat_data) if fallback_cat_data else None,
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -745,6 +1289,11 @@ def cmd_query(args: argparse.Namespace) -> int:
         print("\n本机 PATH 探测命中：")
         for ph in path_hits:
             print(f"  - {ph['command']} -> {ph['path']}")
+
+    if fallback_cat_data is not None:
+        reason_label = "零命中" if fallback_reason == "zero_hit" else "低置信度弱命中"
+        print(f"\n[自动回退：{reason_label}]")
+        print(render_catalog_text(fallback_cat_data, is_fallback=True))
     return 0
 
 
@@ -2794,7 +3343,7 @@ def build_start_here_md(sync_enabled: bool, portable_dir: str) -> str:
 
 ## 给 agent 的查询顺序
 
-{sync_step}{1 + offset}. 优先运行 `toolreg.py query <关键词> --json` 毫秒级检索（省 95% 上下文 Token）；需浏览全局时读 `01_工具索引/通用工具总索引.csv`。
+{sync_step}{1 + offset}. 优先运行 `toolreg.py query <关键词> --check-path --json` 毫秒级检索（支持加权 OR、中英同义词，未命中或低置信度时自动附带紧凑能力目录）；需按类浏览时用 `toolreg.py catalog`，查看完整详情用 `toolreg.py show <ID>`。
 {2 + offset}. 依据 `详细说明` 字段打开专项登记，确认调用方式、依赖与限制。
 {3 + offset}. 核对本机路径、环境与调用方式后复用。**原路径找不到文件/目录不一定是工具失效停用或已删除，也可能是文件挪了位置或客户端升级换了子目录，必须先本机排查确认，禁止直接断定停用。**
 {4 + offset}. 只复用 `状态` 为「在用」的条目；「停用」「已替代」保留为历史依据，不作为当前工具推荐。
@@ -2814,7 +3363,9 @@ def build_maint_readme_md() -> str:
 
 所有日常维护统一通过单文件零依赖引擎 `toolreg.py` 完成（纯 Python 3.10+ 标准库，跨平台）：
 
-- **快速查重（推荐 Agent 默认用）**：`python 01_工具索引/维护/toolreg.py query <关键词> [--json]`
+- **快速查重（推荐 Agent 默认用）**：`python 01_工具索引/维护/toolreg.py query <关键词...> [--check-path] [--no-fallback] [--json]`
+- **紧凑能力目录（按类扫盲）**：`python 01_工具索引/维护/toolreg.py catalog [--category <子串>] [--max-expand 200] [--full] [--json]`
+- **查看完整详情与实时路径**：`python 01_工具索引/维护/toolreg.py show <ID...> [--check-path] [--json]`
 - **登记新工具**：`python 01_工具索引/维护/toolreg.py register --path <路径> --category <类别> --purpose <用途> --entry <调用命令> --notes <避坑注意>`（支持 `--dry-run`、`--force`、`--batch <json/csv>`）
 - **原子修订 / 停用**：`python 01_工具索引/维护/toolreg.py update --id T0xx --set 登记版本=2.0` 或 `--retire "已替代：T0yy"`
 - **预检与重建索引**：`python 01_工具索引/维护/toolreg.py rebuild --check` / `rebuild`（改名需加 `--allow-rename T0xx`）
@@ -2914,6 +3465,7 @@ def cmd_init(args: argparse.Namespace) -> int:
                     "engine_version": ENGINE_VERSION,
                     "created_at": today_iso(),
                     "sync_enabled": enable_sync,
+                    "catalog_expand_limit": DEFAULT_CATALOG_EXPAND_LIMIT,
                     "default_portable_dir": portable_dir,
                     "extra_scan_roots": [],
                 },
@@ -2925,10 +3477,26 @@ def cmd_init(args: argparse.Namespace) -> int:
         )
 
     rebuild_registry(root, check_only=False, allow_empty=True)
+    engine_path_str = str(dst_engine)
     print(f"\n初始化完成：{root}（引擎 v{ENGINE_VERSION}）")
     print(f"  多端同步预检模块：{'已启用（00_通用更新登记/）' if enable_sync else '已跳过'}")
     if portable_dir:
         print(f"  便携工具默认目录：{portable_dir}")
+    print("\n============================================================")
+    print("[下一步必做 · 全局规则接入]（请 Agent 向用户明确说明后果并征得同意后再追加写入）")
+    print("============================================================")
+    print("必须明确告知用户（切勿轻描淡写为“可选”）：")
+    print("  1. 仅安装 Skill 不会在每次下载/安装工具前自动触发；")
+    print("  2. 若不接入全局规则，之后每次装工具前都需要你手动提醒 AI 查表，实际使用中几乎一定会忘记；")
+    print("  3. 只有把精简规则追加到常用 Agent 的全局规则中，才能真正实现“下载前自动查重、装完自动登记”。")
+    print("请向用户展示下方精简规则及目标全局规则文件（如 ~/.gemini/GEMINI.md、~/.claude/CLAUDE.md、~/.codex/AGENTS.md），")
+    print("征得用户明确同意后再【仅追加、绝不覆盖】写入：")
+    print("  --- 拟追加精简规则 ---")
+    print(f'  1. 下载/安装可复用工具前先运行：`python "{engine_path_str}" query <关键词> --check-path --json`（未命中或低置信度时自动附带能力目录；按需用 `catalog` / `show <ID>`），能复用则直接复用。')
+    print(f'  2. 新装可复用工具后运行 `python "{engine_path_str}" register --path <路径> --category <类别> --purpose <用途> --entry <调用入口> --notes <避坑注意>` 入表；修订/停用用 `update`。')
+    print("  3. 严禁擅自移动已有工具目录；原路径缺失须先本机排查，禁止直接判停用。")
+    print(f'  4. 调用多端共用 Skill/MCP 前先运行 `python "{engine_path_str}" sync --check-only`，未经用户确认严禁备份或覆盖。')
+    print("  完整模板与各客户端路径见 Skill 内 `references/global-rules-snippet.md`。")
     return 0
 
 
@@ -2957,10 +3525,14 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
             "sync_enabled": sync_enabled,
         }
     )
+    cfg.setdefault("catalog_expand_limit", DEFAULT_CATALOG_EXPAND_LIMIT)
     cfg.setdefault("default_portable_dir", "")
     cfg.setdefault("extra_scan_roots", [])
     cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"已无损升级登记表引擎：{root}（{old_ver} -> {ENGINE_VERSION}；未改动任何用户数据文件）")
+    print("\n[全局规则提示]")
+    print("  - 若你的 Agent 全局规则已调用 `toolreg query`，无需修改现有全局规则——本次 v2.1.0 的加权 OR 检索、中英同义词与自动回退能力目录已自动生效。")
+    print("  - 若尚未接入全局规则，请务必告知用户“仅装 Skill 不会每次自动触发，不接入全局规则日常几乎一定会忘记提醒 AI 查重”，展示 `references/global-rules-snippet.md` 中的精简规则与目标文件路径，征得同意后仅追加写入（绝不覆盖）。")
     return 0
 
 
@@ -2990,15 +3562,35 @@ def build_parser() -> argparse.ArgumentParser:
     p_up.set_defaults(func=cmd_upgrade)
 
     # query
-    p_q = sub.add_parser("query", help="毫秒级检索已登记工具（省 95％+ 上下文 Token），并顺带探查本机 PATH")
-    p_q.add_argument("terms", nargs="*", help="检索关键词（多词为 AND 匹配；留空按序展示）")
+    p_q = sub.add_parser("query", help="高召回毫秒级检索已登记工具（加权 OR + 同义词 + 自动回退能力目录），并探查本机 PATH")
+    p_q.add_argument("terms", nargs="*", help="检索关键词（加权 OR，全词命中优先；留空按序展示）")
     p_q.add_argument("--root", help="登记表根目录")
     p_q.add_argument("--category", help="按类别过滤")
     p_q.add_argument("--all", action="store_true", help="包含停用与已替代条目（默认仅查在用）")
     p_q.add_argument("--limit", type=int, default=10, help="最多返回条数（默认 10）")
     p_q.add_argument("--check-path", action="store_true", help="实时检查命中条目的本地路径是否存在")
-    p_q.add_argument("--json", action="store_true", help="JSON 输出")
+    p_q.add_argument("--no-fallback", action="store_true", help="关闭零命中/低置信度时的自动回退紧凑能力目录")
+    p_q.add_argument("--max-expand", type=int, default=None, help="自动回退能力目录时的展开上限（覆盖配置与默认值 200）")
+    p_q.add_argument("--json", action="store_true", help="JSON 输出（含 fallback 字段，始终为合法 JSON）")
     p_q.set_defaults(func=cmd_query)
+
+    # catalog
+    p_cat = sub.add_parser("catalog", help="输出按类别分组的紧凑能力目录（默认展开上限 200，超限自动折叠并内联 1-2 条小类）")
+    p_cat.add_argument("--root", help="登记表根目录")
+    p_cat.add_argument("--category", action="append", default=[], help="按类别子串过滤（大小写不敏感，可重复传入）")
+    p_cat.add_argument("--max-expand", type=int, default=None, help="展开上限（优先级：CLI > registry.config.json > 默认 200）")
+    p_cat.add_argument("--full", action="store_true", help="强制全展开，忽略展开上限")
+    p_cat.add_argument("--all", action="store_true", help="包含停用与已替代条目（默认仅在用）")
+    p_cat.add_argument("--json", action="store_true", help="JSON 输出")
+    p_cat.set_defaults(func=cmd_catalog)
+
+    # show
+    p_show = sub.add_parser("show", help="按一个或多个工具 ID 查看完整详情与可选实时路径检查")
+    p_show.add_argument("ids", nargs="+", help="工具编号（如 T003 T011，大小写不敏感）")
+    p_show.add_argument("--root", help="登记表根目录")
+    p_show.add_argument("--check-path", action="store_true", help="实时检查本地路径是否存在")
+    p_show.add_argument("--json", action="store_true", help="JSON 输出")
+    p_show.set_defaults(func=cmd_show)
 
     # register
     p_reg = sub.add_parser("register", help="登记单个工具或 --batch 批量登记，自动探测版本、生成专项说明并重建索引")

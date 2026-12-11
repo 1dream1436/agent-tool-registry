@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Comprehensive 29-case adversarial & end-to-end test suite for toolreg.py.
+"""Comprehensive 40-case adversarial & end-to-end test suite for toolreg.py.
 
-Inherits all 15 safeguard tests from the original 验证索引生成器.py plus 14 new tests
-covering query, atomic update, batch register, Windows PE version detection,
-parallel audit with tool fingerprinting, structured multi-agent session scanning,
-sync ignore_files safe mirroring, backup rotation ledger consistency, upgrade, and relocation.
+Inherits all 15 safeguard tests from the original 验证索引生成器.py plus 25 tests
+covering query (weighted OR, CN/EN synonyms, auto-fallback), compact catalog
+(truncation, expand_limit precedence, folding with inline 1-2 item categories,
+repeatable substring --category), show, atomic update, batch register, Windows PE
+version detection, parallel audit with tool fingerprinting, structured multi-agent
+session scanning, sync ignore_files safe mirroring, backup rotation ledger
+consistency, init/upgrade onboarding notices, and whole-folder relocation.
 """
 from __future__ import annotations
 
@@ -556,6 +559,355 @@ class ToolRegAdversarialTests(unittest.TestCase):
         # Forwarding shim in 00_通用更新登记/sync_check.py must also still work after move
         r_shim = run_cli(moved / "00_通用更新登记" / "sync_check.py", "--check-only")
         self.assertEqual(r_shim.returncode, 0, r_shim.stdout + r_shim.stderr)
+
+    # ---- 10. v2.1.0 Catalog, Show, High-Recall Query & Onboarding ----
+
+    def _seed_batch_tools(self, items: list[dict[str, str]]) -> None:
+        batch_file = self.base / f"batch_{time.time_ns()}.json"
+        prepared = []
+        for idx, it in enumerate(items):
+            p = it.get("path")
+            if not p:
+                d = self.tools / f"tool_{time.time_ns()}_{idx}"
+                d.mkdir(exist_ok=True)
+                p = str(d)
+            prepared.append({**it, "path": p})
+        batch_file.write_text(json.dumps(prepared, ensure_ascii=False), encoding="utf-8")
+        r = run_cli(self.script, "register", "--batch", str(batch_file))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_30_catalog_basic_truncation_and_json(self) -> None:
+        long_cn = "用于本地音视频剪辑、转码、压制、提取音频、制作动图和滤镜链处理的全能命令行引擎；支持硬件加速。"
+        long_en = "Fast Rust-based universal file synchronization and archive inspection utility for power users"
+        self._seed_batch_tools(
+            [
+                {"name": "FFmpeg", "category": "音视频处理", "purpose": long_cn},
+                {"name": "rust-sync", "category": "开发工具", "purpose": long_en},
+                {"name": "bare-tool", "category": "杂项", "purpose": ""},
+                {"name": "old-tool", "category": "杂项", "purpose": "已退役工具", "status": "停用"},
+            ]
+        )
+        r_txt = run_cli(self.script, "catalog")
+        self.assertEqual(r_txt.returncode, 0, r_txt.stderr)
+        self.assertIn("[音视频处理]", r_txt.stdout)
+        self.assertIn("FFmpeg(", r_txt.stdout)
+        self.assertIn("bare-tool", r_txt.stdout)
+        self.assertNotIn("bare-tool()", r_txt.stdout)
+        self.assertNotIn("old-tool", r_txt.stdout)
+
+        r_json = run_cli(self.script, "catalog", "--json")
+        self.assertEqual(r_json.returncode, 0, r_json.stderr)
+        data = json.loads(r_json.stdout)
+        self.assertEqual(data["expand_limit"], 200)
+        self.assertFalse(data["folded"])
+        self.assertEqual(data["total_shown"], 5)
+        mod = load_engine()
+        for cat in data["categories"]:
+            for it in cat["items"]:
+                self.assertLessEqual(mod._visual_units(it["summary"]), 18.0, it)
+
+        r_all = run_cli(self.script, "catalog", "--all", "--json")
+        data_all = json.loads(r_all.stdout)
+        self.assertEqual(data_all["total_shown"], 6)
+        all_names = [it["name"] for c in data_all["categories"] for it in c["items"]]
+        self.assertIn("old-tool", all_names)
+
+    def test_31_catalog_expand_limit_priority_and_folding(self) -> None:
+        # 4 tools in 大类 (will fold), 1 tool in 单例类 (must inline), 2 tools in 双例类 (must inline)
+        self._seed_batch_tools(
+            [
+                {"name": "big-1", "category": "大型开发套件", "purpose": "开发组件一"},
+                {"name": "big-2", "category": "大型开发套件", "purpose": "开发组件二"},
+                {"name": "big-3", "category": "大型开发套件", "purpose": "开发组件三"},
+                {"name": "big-4", "category": "大型开发套件", "purpose": "开发组件四"},
+                {"name": "solo-gem", "category": "冷门单例", "purpose": "唯一工具"},
+                {"name": "pair-a", "category": "双工具类", "purpose": "工具A"},
+                {"name": "pair-b", "category": "双工具类", "purpose": "工具B"},
+            ]
+        )
+        # 1. Config override triggers folding (total active = 9 > 5)
+        cfg_path = self.reg / "registry.config.json"
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+        cfg["catalog_expand_limit"] = 5
+        cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        r_fold = run_cli(self.script, "catalog")
+        self.assertEqual(r_fold.returncode, 0, r_fold.stderr)
+        self.assertIn("已折叠", r_fold.stdout)
+        # Large category folded (summary only, no individual big-1)
+        self.assertIn("[大型开发套件] (4条)", r_fold.stdout)
+        self.assertNotIn("big-1", r_fold.stdout)
+        # Small 1-2 item categories MUST be printed inline with ID + name on summary line
+        self.assertIn("solo-gem", r_fold.stdout)
+        self.assertIn("pair-a", r_fold.stdout)
+        self.assertIn("pair-b", r_fold.stdout)
+
+        # JSON folding structure
+        d_fold = json.loads(run_cli(self.script, "catalog", "--json").stdout)
+        self.assertTrue(d_fold["folded"])
+        self.assertEqual(d_fold["expand_limit"], 5)
+        by_cat = {c["category"]: c for c in d_fold["categories"]}
+        self.assertFalse(by_cat["大型开发套件"]["expanded"])
+        self.assertEqual(by_cat["大型开发套件"]["items"], [])
+        self.assertTrue(by_cat["冷门单例"]["expanded"])
+        self.assertEqual(len(by_cat["冷门单例"]["items"]), 1)
+        self.assertTrue(by_cat["双工具类"]["expanded"])
+        self.assertEqual(len(by_cat["双工具类"]["items"]), 2)
+
+        # 2. CLI --max-expand overrides config (5 -> 50 -> not folded)
+        d_cli = json.loads(run_cli(self.script, "catalog", "--max-expand", "50", "--json").stdout)
+        self.assertFalse(d_cli["folded"])
+        self.assertEqual(d_cli["expand_limit"], 50)
+
+        # 3. --full overrides folding
+        d_full = json.loads(run_cli(self.script, "catalog", "--full", "--json").stdout)
+        self.assertFalse(d_full["folded"])
+
+        # 4. upgrade must preserve custom catalog_expand_limit=5
+        r_up = run_cli(ENGINE_PATH, "upgrade", "--root", str(self.reg))
+        self.assertEqual(r_up.returncode, 0, r_up.stderr)
+        cfg_after = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+        self.assertEqual(cfg_after["catalog_expand_limit"], 5)
+
+    def test_32_catalog_repeatable_substring_category(self) -> None:
+        self._seed_batch_tools(
+            [
+                {"name": "paper-mcp", "category": "MCP 服务与学术检索", "purpose": "论文检索 MCP"},
+                {"name": "desktop-mcp", "category": "桌面自动化与mcp", "purpose": "桌面控制"},
+                {"name": "vid-tool", "category": "音视频处理", "purpose": "视频剪辑"},
+            ]
+        )
+        # Single substring --category mcp expands BOTH MCP categories even with --max-expand 1
+        d_mcp = json.loads(run_cli(self.script, "catalog", "--category", "mcp", "--max-expand", "1", "--json").stdout)
+        self.assertFalse(d_mcp["folded"])
+        cats = [c["category"] for c in d_mcp["categories"]]
+        self.assertEqual(len(cats), 2)
+        self.assertIn("MCP 服务与学术检索", cats)
+        self.assertIn("桌面自动化与mcp", cats)
+
+        # Repeatable --category MCP --category 视频 expands both groups
+        d_multi = json.loads(
+            run_cli(self.script, "catalog", "--category", "MCP", "--category", "视频", "--json").stdout
+        )
+        cats_multi = [c["category"] for c in d_multi["categories"]]
+        self.assertEqual(len(cats_multi), 3)
+        self.assertIn("音视频处理", cats_multi)
+
+    def test_33_show_single_multi_check_path_and_missing(self) -> None:
+        # Case-insensitive multi-ID show with live path check
+        r = run_cli(self.script, "show", "t001", "T002", "--check-path", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(r.stdout)
+        self.assertEqual(data["found"], 2)
+        self.assertEqual(data["not_found"], [])
+        self.assertEqual([it["id"] for it in data["items"]], ["T001", "T002"])
+        self.assertTrue(data["items"][0]["live_checked"])
+        self.assertEqual(data["items"][0]["path_check"], "存在")
+        self.assertIn("install_path", data["items"][0])
+
+        # Text mode output
+        r_txt = run_cli(self.script, "show", "T001", "--check-path")
+        self.assertEqual(r_txt.returncode, 0, r_txt.stderr)
+        self.assertIn("[T001] alpha-cli", r_txt.stdout)
+        self.assertIn("实时检查：存在", r_txt.stdout)
+
+        # Partial missing returns found item + not_found list (exit 0)
+        r_part = run_cli(self.script, "show", "T001", "T999", "--json")
+        self.assertEqual(r_part.returncode, 0, r_part.stderr)
+        d_part = json.loads(r_part.stdout)
+        self.assertEqual(d_part["found"], 1)
+        self.assertEqual(d_part["not_found"], ["T999"])
+
+        # All missing returns valid JSON and exit 1
+        r_none = run_cli(self.script, "show", "T999", "--json")
+        self.assertEqual(r_none.returncode, 1)
+        d_none = json.loads(r_none.stdout)
+        self.assertEqual(d_none["found"], 0)
+        self.assertEqual(d_none["not_found"], ["T999"])
+
+    def test_34_query_weighted_or_and_full_term_priority(self) -> None:
+        self._seed_batch_tools(
+            [
+                {"name": "only-video", "category": "媒体", "purpose": "视频播放器", "keywords": "视频"},
+                {"name": "only-sub", "category": "文本", "purpose": "字幕编辑器", "keywords": "字幕"},
+                {"name": "video-sub-pro", "category": "媒体", "purpose": "视频字幕自动压制工具", "keywords": "视频 字幕"},
+            ]
+        )
+        # Multi-term query: all-term match MUST rank #1, while partial OR matches also appear
+        r = run_cli(self.script, "query", "视频", "字幕", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(r.stdout)
+        self.assertGreaterEqual(data["matched"], 3)
+        self.assertEqual(data["hits"][0]["name"], "video-sub-pro")
+        self.assertFalse(data["fallback_triggered"])
+
+        # Partial OR when second term exists nowhere still surfaces partial matches instead of 0
+        r_or = run_cli(self.script, "query", "视频", "不存在关键词xyz", "--json")
+        d_or = json.loads(r_or.stdout)
+        self.assertGreaterEqual(d_or["matched"], 1)
+        self.assertTrue(d_or["fallback_triggered"])
+        self.assertEqual(d_or["fallback_reason"], "low_confidence")
+
+    def test_35_query_cn_en_synonym_expansion(self) -> None:
+        self._seed_batch_tools(
+            [
+                {"name": "FFmpeg", "category": "音视频处理", "purpose": "命令行视频转码引擎", "keywords": "ffmpeg video"},
+                {"name": "Marker", "category": "文档工具", "purpose": "PDF 学术文档解析转 Markdown", "keywords": "pdf markdown"},
+                {"name": "EdgeTTS", "category": "语音合成", "purpose": "高质量文本转语音引擎", "keywords": "tts audio"},
+                {"name": "yt-dlp", "category": "网络工具", "purpose": "流媒体下载器", "keywords": "download"},
+                {"name": "Blender", "category": "图形软件", "purpose": "开源三维建模与渲染套件", "keywords": "3d blender"},
+                {"name": "NotesTrap", "category": "杂项", "purpose": "普通笔记软件", "notes": "不支持视频或动图处理"},
+            ]
+        )
+        # CN -> EN / related capability synonyms
+        for q, expected_name in (
+            ("动图", "FFmpeg"),
+            ("压制", "FFmpeg"),
+            ("ocr", "Marker"),
+            ("论文", "Marker"),
+            ("配音", "EdgeTTS"),
+            ("抓取", "yt-dlp"),
+            ("threejs", "Blender"),
+        ):
+            r = run_cli(self.script, "query", q, "--json")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            d = json.loads(r.stdout)
+            hit_names = [h["name"] for h in d["hits"]]
+            self.assertIn(expected_name, hit_names, f"query={q!r} hits={hit_names}")
+
+        # Synonym matching MUST NOT match NotesTrap via notes field ("不支持视频或动图处理")
+        d_gif = json.loads(run_cli(self.script, "query", "gif", "--json").stdout)
+        self.assertNotIn("NotesTrap", [h["name"] for h in d_gif["hits"]])
+
+        # Word-boundary guard: 'gifski' MUST NOT falsely trigger 'gif' synonym -> clean zero_hit + fallback!
+        d_gifski = json.loads(run_cli(self.script, "query", "gifski", "--json").stdout)
+        self.assertEqual(d_gifski["matched"], 0)
+        self.assertTrue(d_gifski["fallback_triggered"])
+        self.assertEqual(d_gifski["fallback_reason"], "zero_hit")
+        cat_entries = [e for c in d_gifski["fallback_catalog"]["categories"] for e in c.get("entries", [])]
+        self.assertTrue(any("FFmpeg" in e for e in cat_entries), cat_entries)
+
+    def test_36_query_auto_fallback_zero_hit_text_and_json(self) -> None:
+        # JSON mode: strict valid JSON with fallback_catalog
+        r_json = run_cli(self.script, "query", "nonexistent_tool_xyz", "--check-path", "--json")
+        self.assertEqual(r_json.returncode, 0, r_json.stderr)
+        data = json.loads(r_json.stdout)
+        self.assertEqual(data["matched"], 0)
+        self.assertTrue(data["fallback_triggered"])
+        self.assertEqual(data["fallback_reason"], "zero_hit")
+        self.assertIsNotNone(data["fallback_catalog"])
+        self.assertFalse(data["fallback_catalog"]["folded"])
+        all_entries = [e for c in data["fallback_catalog"]["categories"] for e in c.get("entries", [])]
+        self.assertTrue(any("alpha-cli" in e for e in all_entries))
+
+        # Text mode appends compact catalog
+        r_txt = run_cli(self.script, "query", "nonexistent_tool_xyz")
+        self.assertEqual(r_txt.returncode, 0, r_txt.stderr)
+        self.assertIn("自动回退：零命中", r_txt.stdout)
+        self.assertIn("alpha-cli", r_txt.stdout)
+
+        # --no-fallback suppresses fallback in both JSON and text modes
+        d_nofb = json.loads(run_cli(self.script, "query", "nonexistent_tool_xyz", "--no-fallback", "--json").stdout)
+        self.assertFalse(d_nofb["fallback_triggered"])
+        self.assertEqual(d_nofb["fallback_reason"], "")
+        self.assertIsNone(d_nofb["fallback_catalog"])
+
+        # --max-expand on query controls fallback catalog folding
+        self._seed_batch_tools(
+            [
+                {"name": "k1", "category": "大类", "purpose": "p1"},
+                {"name": "k2", "category": "大类", "purpose": "p2"},
+                {"name": "k3", "category": "大类", "purpose": "p3"},
+            ]
+        )
+        d_lim = json.loads(
+            run_cli(self.script, "query", "nonexistent_tool_xyz", "--max-expand", "2", "--json").stdout
+        )
+        self.assertTrue(d_lim["fallback_catalog"]["folded"])
+        self.assertEqual(d_lim["fallback_catalog"]["expand_limit"], 2)
+
+    def test_37_query_auto_fallback_low_confidence(self) -> None:
+        # Plant a note-only keyword on T001
+        r_upd = run_cli(self.script, "update", "--id", "T001", "--set", "限制与注意=仅兼容SpecialFlag99")
+        self.assertEqual(r_upd.returncode, 0, r_upd.stderr)
+
+        # 1. Single-term matching ONLY notes -> low_confidence fallback
+        r_note = run_cli(self.script, "query", "SpecialFlag99", "--json")
+        self.assertEqual(r_note.returncode, 0, r_note.stderr)
+        d_note = json.loads(r_note.stdout)
+        self.assertEqual(d_note["matched"], 1)
+        self.assertTrue(d_note["fallback_triggered"])
+        self.assertEqual(d_note["fallback_reason"], "low_confidence")
+        self.assertIsNotNone(d_note["fallback_catalog"])
+
+        # Text mode also appends compact catalog with low-confidence label
+        r_note_txt = run_cli(self.script, "query", "SpecialFlag99")
+        self.assertIn("自动回退：低置信度弱命中", r_note_txt.stdout)
+        self.assertIn("beta-tool", r_note_txt.stdout)
+
+        # 2. Strong single-term match on name -> NO fallback
+        d_strong = json.loads(run_cli(self.script, "query", "alpha", "--json").stdout)
+        self.assertEqual(d_strong["matched"], 1)
+        self.assertFalse(d_strong["fallback_triggered"])
+        self.assertEqual(d_strong["fallback_reason"], "")
+        self.assertIsNone(d_strong["fallback_catalog"])
+
+    def test_38_query_empty_terms_no_fallback_and_backward_compat(self) -> None:
+        r = run_cli(self.script, "query", "--check-path", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(r.stdout)
+        for key in ("total_indexed", "matched", "returned", "hits", "local_path_hits"):
+            self.assertIn(key, data)
+        self.assertFalse(data["fallback_triggered"])
+        self.assertIsNone(data["fallback_catalog"])
+        self.assertEqual(data["matched"], 2)
+
+    def test_39_init_and_upgrade_global_rules_stdout_and_config(self) -> None:
+        fresh = self.base / "FreshReg"
+        r_init = run_cli(ENGINE_PATH, "init", "--target", str(fresh))
+        self.assertEqual(r_init.returncode, 0, r_init.stderr)
+        self.assertIn("[下一步必做 · 全局规则接入]", r_init.stdout)
+        self.assertIn("仅安装 Skill 不会", r_init.stdout)
+        self.assertIn("几乎一定会忘记", r_init.stdout)
+        self.assertIn("仅追加、绝不覆盖", r_init.stdout)
+
+        cfg = json.loads((fresh / "registry.config.json").read_text(encoding="utf-8-sig"))
+        self.assertEqual(cfg["catalog_expand_limit"], 200)
+        self.assertEqual(cfg["engine_version"], "2.1.0")
+
+        # Remove catalog_expand_limit to simulate v2.0.0 config, then upgrade
+        del cfg["catalog_expand_limit"]
+        cfg["engine_version"] = "2.0.0"
+        (fresh / "registry.config.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        r_up = run_cli(ENGINE_PATH, "upgrade", "--root", str(fresh))
+        self.assertEqual(r_up.returncode, 0, r_up.stderr)
+        self.assertIn("无需修改现有全局规则", r_up.stdout)
+        self.assertIn("仅装 Skill 不会每次自动触发", r_up.stdout)
+        cfg_up = json.loads((fresh / "registry.config.json").read_text(encoding="utf-8-sig"))
+        self.assertEqual(cfg_up["catalog_expand_limit"], 200)
+        self.assertEqual(cfg_up["engine_version"], "2.1.0")
+
+    def test_40_catalog_token_budget_100_tools(self) -> None:
+        cats = [f"工具类别{i:02d}" for i in range(1, 13)]
+        items = [
+            {
+                "name": f"tool-{i:03d}",
+                "category": cats[i % len(cats)],
+                "purpose": f"用于执行自动化任务第{i}号模块的文件转换、批处理、压缩优化与本地校验功能（含高级参数）",
+            }
+            for i in range(1, 99)  # + 2 seeded = 100 active tools
+        ]
+        self._seed_batch_tools(items)
+
+        r = run_cli(self.script, "catalog")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("共 100 条在用", r.stdout)
+        # Compact catalog for 100 verbose tools stays well under ~5,000 chars (~1,200-1,800 tokens)
+        self.assertLess(len(r.stdout), 5500, f"catalog too verbose: {len(r.stdout)} chars")
+        # Significantly smaller than raw CSV index
+        raw_csv_len = len(self.outputs[0].read_text(encoding="utf-8-sig"))
+        self.assertLess(len(r.stdout), raw_csv_len * 0.25)
 
 
 if __name__ == "__main__":

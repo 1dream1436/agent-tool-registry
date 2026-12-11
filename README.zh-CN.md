@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/1dream1436/agent-tool-registry/releases/tag/v2.0.0"><img src="https://img.shields.io/badge/version-2.0.0-blue.svg" alt="Version 2.0.0"></a>
+  <a href="https://github.com/1dream1436/agent-tool-registry/releases/tag/v2.1.0"><img src="https://img.shields.io/badge/version-2.1.0-blue.svg" alt="Version 2.1.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-3776AB.svg?logo=python&logoColor=white" alt="Python 3.10+">
   <img src="https://img.shields.io/badge/dependencies-zero%20(stdlib%20only)-brightgreen.svg" alt="Zero Dependencies">
@@ -40,10 +40,13 @@
 
 ## 核心特性
 
-- **单文件零依赖统一引擎（`toolreg.py` v2.0.0）**  
-  纯 Python 3.10+ 标准库，无需安装任何第三方包；提供 `init`、`upgrade`、`query`、`register`、`update`、`rebuild`、`audit`、`scan-sessions`、`sync` 共 **9 大子命令**。
-- **省 95%+ 上下文 Token 的毫秒级查重（`query`）**  
-  `toolreg.py query <关键词> --check-path --json` 在 ~30ms 内返回 Top 匹配结果并顺带探测本机 `PATH`，不用每次让 Agent 读几万字节的完整 CSV/Markdown 表格。
+- **单文件零依赖统一引擎（`toolreg.py` v2.1.0）**  
+  纯 Python 3.10+ 标准库，无需安装任何第三方包；提供 `init`、`upgrade`、`query`、`catalog`、`show`、`register`、`update`、`rebuild`、`audit`、`scan-sessions`、`sync` 共 **11 大子命令**。
+- **高召回 + 自动回退能力目录的毫秒级查重（`query`）**  
+  `toolreg.py query <关键词...> --check-path --json` 在 ~30ms 内完成加权 OR 检索、全词命中强加权、轻量零依赖中英同义词扩展（如 `动图/压制/转码 <-> ffmpeg/video`、`论文/ocr <-> pdf/doc`、`配音/语音 <-> audio/tts`）与本机 `PATH` 探查；当出现**零命中（`zero_hit`）**或**低置信度弱命中（`low_confidence`）**时自动附带紧凑能力目录（可用 `--no-fallback` 关闭），且对既有 v2.0.0 全局规则 **100% 零改动向后兼容**。
+- **紧凑能力目录（`catalog`）与完整详情查看（`show`）**  
+  - `catalog` 按类别输出紧凑能力索引（如 `[音视频处理] T003 FFmpeg(剪辑/转码/动图) | T011 yt-dlp(视频下载)`），用途确定性截断至 <=18 汉字等宽，~100 条在用工具仅约 ~1,200–1,800 tokens。支持可重复子串匹配 `--category`、`--full`、`--all`、`--json` 与可配置展开上限（优先级：CLI `--max-expand` > `registry.config.json["catalog_expand_limit"]` > 默认 `200`）；超限折叠时，1–2 条小类别直接在汇总行内联展示工具 ID 与名称，零盲区。
+  - `show <ID...>` 按编号一次拉取完整 18 列字段详情与可选实时路径核验（`--check-path`）。
 - **工程级防呆保护与原子操作**  
   - 原子写入锁 + 发布失败自动回滚；
   - `update` 子命令实现原子修订、停用（`--retire`）与显式改名（`--allow-rename`），彻底告别 LLM 手改 18 列 CSV；
@@ -55,14 +58,14 @@
   精准解析 **Antigravity / Antigravity CLI / Codex / Claude Code / Gemini CLI / Cursor**（JSONL + 只读 `sqlite3`）/ **OpenClaw** 及自定义 `--session-dir` 中的真实 Shell Tool-Call（彻底过滤文档引用与闲聊噪音），核验本机存在并与主表去重。
 - **默认启用的多端同步预检（`sync`）**  
   内置 `00_通用更新登记/` 只读预检，支持 **9 种检查类型**（`regex`、`regex_optional`、`json_field`、`skill_frontmatter_version`、`file_exists`、`exe_version`、`git_head`、`dir_sync_hash` 含 `ignore_files` 安全镜像同步、`manual_ui`）以及备份台账自动轮转回写；**默认绝不擅自备份或覆盖任何客户端文件**。
-- **主动触发全局规则模板**  
-  附带 6 行精简规则模板（[`references/global-rules-snippet.md`](references/global-rules-snippet.md)），接入各 Agent 全局规则后即可实现“下载前自动查重、装完自动登记”。
+- **明确的全局规则接入收尾引导**  
+  仅装 Skill 不会每次下载前自动触发。`init` / `upgrade` 会明确提示 Agent 向用户说明后果，展示精简规则（[`references/global-rules-snippet.md`](references/global-rules-snippet.md)）与目标文件路径，征得同意后仅追加写入（绝不覆盖）。
 
 ---
 
 ## 5 条不可违背的铁律
 
-1. **下载前先查重**：准备下载或安装任何可复用工具前，先运行 `query <关键词> --check-path --json`；命中「在用」条目则直接按其调用方式与避坑注意复用。
+1. **下载前先查重**：准备下载或安装任何可复用工具前，先运行 `query <关键词> --check-path --json`；命中「在用」条目则直接按其调用方式与避坑注意复用；未命中或低置信度时查看自动附带的紧凑能力目录，必要时用 `show <ID>` 查看详情。
 2. **禁止擅自移动已有工具**：已有工具一律原地登记，防止历史会话、MCP 配置、脚本或快捷方式断链。
 3. **路径缺失不得直接判停用或已删**：工具路径、多端落点或备份路径找不到时，可能是挪了位置或客户端升级换了哈希子目录，必须先本机排查确认。
 4. **多端同步禁止擅自备份或覆盖**：调用多端共用 Skill/MCP 前先运行 `sync --check-only`；向用户汇报摘要与备份建议，经用户拍板后再决定是否 `--apply`。
@@ -84,7 +87,7 @@ git clone https://github.com/1dream1436/agent-tool-registry.git ~/.claude/skills
 
 ### 方式二：下载 Release 压缩包（含 SHA256 校验）
 
-1. 前往 [GitHub Releases](https://github.com/1dream1436/agent-tool-registry/releases/tag/v2.0.0) 下载 `agent-tool-registry-v2.0.0.zip` 与 `SHA256SUMS.txt`。
+1. 前往 [GitHub Releases](https://github.com/1dream1436/agent-tool-registry/releases/tag/v2.1.0) 下载 `agent-tool-registry-v2.1.0.zip` 与 `SHA256SUMS.txt`。
 2. 校验哈希后解压，将 `agent-tool-registry/` 目录放入你的 Agent 技能目录（如 `~/.agents/skills/agent-tool-registry` 或 `~/.claude/skills/agent-tool-registry`）。
 
 ---
@@ -100,16 +103,23 @@ python3 scripts/toolreg.py init --target ~/ToolRegistry
 # 2. 或将既有登记表无损升级到统一引擎（不动任何用户数据）
 python3 scripts/toolreg.py upgrade --root ~/ToolRegistry
 
-# 3. 日常 30ms 查重（省 95%+ 上下文 Token）
+# 3. 高召回 30ms 查重（支持同义词与未命中/低置信度自动回退能力目录）
 python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py query ffmpeg --check-path --json
 
-# 4. 并发只读盘点本机未登记工具与 MCP 服务
+# 4. 浏览紧凑能力目录（支持可重复子串 --category 与可配置 --max-expand）
+python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py catalog
+python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py catalog --category MCP --category 视频
+
+# 5. 按 ID 查看完整工具详情 + 实时路径检查
+python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py show T001 T002 --check-path
+
+# 6. 并发只读盘点本机未登记工具与 MCP 服务
 python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py audit
 
-# 5. 结构化检索 Agent 历史会话，挖掘已安装的可复用工具
+# 7. 结构化检索 Agent 历史会话，挖掘已安装的可复用工具
 python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py scan-sessions --verified-only
 
-# 6. 登记新工具（支持单条或 --batch 批量）
+# 8. 登记新工具（支持单条或 --batch 批量）
 python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py register \
   --path "/path/to/tool" \
   --category "开发工具" \
@@ -117,14 +127,14 @@ python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py register \
   --entry "tool --help" \
   --notes "避坑注意或路径限制"
 
-# 7. 原子修订 / 停用已有条目
-python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py update --id T001 --set 登记版本=2.0.0
+# 9. 原子修订 / 停用已有条目
+python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py update --id T001 --set 登记版本=2.1.0
 python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py update --id T001 --retire "已替代：T002"
 
-# 8. 多端共用 Skill/MCP 只读同步预检
+# 10. 多端共用 Skill/MCP 只读同步预检
 python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py sync --check-only
 
-# 9. 全表预检或重建双索引
+# 11. 全表预检或重建双索引
 python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py rebuild --check
 ```
 
@@ -135,8 +145,10 @@ python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py rebuild --check
 | 子命令 | 功能说明 | 是否只读 |
 | --- | --- | --- |
 | `init` | 从零初始化登记表目录结构（加 `--no-sync` 可关闭多端同步模块） | 创建新目录 |
-| `upgrade` | 无损升级既有登记表至 `toolreg.py` v2.0.0 | 仅更新引擎 |
-| `query` | 30ms 级别排序查重 + 本机 `PATH` 探查（`--check-path`, `--json`） | ✅ 只读 |
+| `upgrade` | 无损升级既有登记表至 `toolreg.py` v2.1.0（保留自定义配置） | 仅更新引擎 |
+| `query` | 加权 OR + 中英同义词查重 + `PATH` 探查 + 自动回退能力目录（`--check-path`, `--no-fallback`, `--max-expand`, `--json`） | ✅ 只读 |
+| `catalog` | 紧凑按类能力目录（`--category` 可重复子串匹配、`--max-expand`、`--full`、`--all`、`--json`） | ✅ 只读 |
+| `show` | 按一个或多个 ID 返回完整详情 + 可选实时路径检查（`show <ID...> --check-path --json`） | ✅ 只读 |
 | `register` | 登记单条或 `--batch <items.json\|csv>` 批量入表，支持自动版本探测 | 原子写入 |
 | `update` | 原子修改字段（`--set`）、停用（`--retire`）或改名（`--allow-rename`） | 原子写入 |
 | `rebuild` | 全表完整性预检（`--check`）或从主表重建人类/Agent 双索引 | `--check` 只读 |
@@ -146,9 +158,11 @@ python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py rebuild --check
 
 ---
 
-## 接入主动触发全局规则
+## 接入主动触发全局规则（`init` 后必做收尾步骤）
 
-将 [`references/global-rules-snippet.md`](references/global-rules-snippet.md) 中的 6 行精简规则加入常用 Agent 的全局规则，即可无需手动唤醒，自动查重与登记：
+仅安装 Skill 不会在每次下载工具前自动触发；不接入全局规则，之后每次装工具都需要你手动提醒 AI 查表，实际使用中几乎一定会忘记。请参考 [`references/global-rules-snippet.md`](references/global-rules-snippet.md)，在征得同意后将精简规则**仅追加**到常用 Agent 的全局规则中（绝不覆盖原有规则）：
+
+> **老用户升级零改动说明**：如果你的全局规则已调用 `toolreg query ... --check-path --json`，升级到 v2.1.0 **无需修改全局规则**，召回增强与自动回退能力目录将自动生效。
 
 | Agent / 客户端 | 全局规则文件位置 |
 | --- | --- |
@@ -172,11 +186,11 @@ agent-tool-registry/
 ├── SECURITY.md                          # 英汉双语安全策略
 ├── LICENSE                              # MIT 开源许可证
 ├── references/
-│   ├── global-rules-snippet.md          # 6 行主动触发全局规则模板
+│   ├── global-rules-snippet.md          # 主动触发全局规则模板与后果告知接入指引
 │   └── schema-and-rules.md              # 主表 18 列字段定义、9 种同步检查类型与会话日志源
 ├── scripts/
-│   ├── toolreg.py                       # 单文件零依赖 Python 3.10+ 引擎（v2.0.0）
-│   └── test_registry.py                 # 29 项自动化对抗测试套件
+│   ├── toolreg.py                       # 单文件零依赖 Python 3.10+ 引擎（v2.1.0）
+│   └── test_registry.py                 # 40 项自动化对抗测试套件
 └── .github/
     ├── workflows/ci.yml                 # 跨平台 CI（Ubuntu / Windows / macOS × Python 3.10 & 3.12）
     ├── ISSUE_TEMPLATE/                  # 英汉双语 Bug 反馈与功能建议模板
@@ -187,7 +201,7 @@ agent-tool-registry/
 
 ## 运行自动化测试
 
-内置 29 项端到端对抗测试套件（纯 `unittest`，零外部依赖）：
+内置 40 项端到端对抗测试套件（纯 `unittest`，零外部依赖）：
 
 ```bash
 python3 scripts/test_registry.py

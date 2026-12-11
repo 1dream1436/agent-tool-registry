@@ -7,6 +7,27 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ---
 
+## [2.1.0] - 2026-12-11
+
+### Added / 新增
+- **Compact Capability Catalog (`catalog`)** / **紧凑能力目录子命令 (`catalog`)**：
+  - Outputs category-grouped capability lines (`[类别] T003 FFmpeg(剪辑/转码/动图) | T011 yt-dlp(视频下载)`) with deterministic <=18 CJK-unit purpose truncation so ~100 active tools fit in ~1,200–1,800 tokens.
+  - Repeatable `--category` filter with case-insensitive substring matching (e.g., `--category MCP` expands multiple MCP-related categories at once).
+  - Configurable expansion limit with precedence: CLI `--max-expand` > `registry.config.json["catalog_expand_limit"]` > default `200` (plus `--full` and `--all`).
+  - Smart folding when active count exceeds the limit: folds large categories into count summaries while printing **1–2 tool fragmented categories inline (ID + name)** on the summary line so singleton categories never become blind spots.
+- **Full Tool Inspector (`show <ID...>`)** / **按 ID 查看完整详情 (`show <ID...>`)**：
+  - Returns full 18-column metadata and optional live path verification (`--check-path`) for one or more tool IDs in text or `--json` format.
+- **High-Recall `query` Upgrade + Auto-Fallback Catalog** / **`query` 高召回升级与自动回退能力目录**：
+  - Replaces strict-AND substring filtering with weighted OR scoring, strong full-term match bonus (exact/all-term matches always rank highest), and zero-dependency CN/EN capability synonym expansion (video/gif/ffmpeg, pdf/ocr/doc, audio/tts/whisper, download/crawl, 3d/blender/three, image, browser, archive, database, etc.).
+  - Automatically attaches the compact capability catalog (unless `--no-fallback` is set) when `terms` is non-empty and either `matched == 0` (`fallback_reason="zero_hit"`) or the top hit is weak/low-confidence (`fallback_reason="low_confidence"`). Supports `--max-expand <N>`.
+  - 100% backward compatible with existing `toolreg query <kw> --check-path --json` global rules (zero edits required); `--json` stdout remains strictly valid JSON with added `fallback_triggered`, `fallback_reason`, and `fallback_catalog` fields.
+- **Mandatory Consequence-Disclosure Global Rules Onboarding** / **必做全局规则接入引导**：
+  - `init` persists `"catalog_expand_limit": 200` in `registry.config.json` and prints a prominent `[下一步必做 · 全局规则接入]` block explaining why installing the Skill alone does not auto-trigger and instructing the Agent to show the snippet + target file and ask consent before appending.
+  - `upgrade` preserves custom `catalog_expand_limit` via `setdefault` and clarifies that existing `toolreg query` global rules automatically gain v2.1.0 recall & fallback with zero edits.
+- **Expanded Adversarial Test Suite (`scripts/test_registry.py`)** / **扩展至 40 项自动化对抗测试**：Added 11 new test cases covering `catalog` truncation/folding/precedence/repeatable substring categories, `show`, weighted OR + CN/EN synonyms, `zero_hit` & `low_confidence` fallback (text & strict JSON), backward compatibility, 100-tool token budget, and `init`/`upgrade` onboarding notices.
+
+---
+
 ## [2.0.0] - 2026-12-10
 
 ### Added / 新增

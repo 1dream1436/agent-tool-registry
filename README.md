@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/1dream1436/agent-tool-registry/releases/tag/v2.0.0"><img src="https://img.shields.io/badge/version-2.0.0-blue.svg" alt="Version 2.0.0"></a>
+  <a href="https://github.com/1dream1436/agent-tool-registry/releases/tag/v2.1.0"><img src="https://img.shields.io/badge/version-2.1.0-blue.svg" alt="Version 2.1.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-3776AB.svg?logo=python&logoColor=white" alt="Python 3.10+">
   <img src="https://img.shields.io/badge/dependencies-zero%20(stdlib%20only)-brightgreen.svg" alt="Zero Dependencies">
@@ -40,10 +40,13 @@ Heavy users of AI coding agents (**Antigravity, Claude Code, Codex, Cursor, Gemi
 
 ## Key Features
 
-- **Single-File Zero-Dependency Engine (`toolreg.py` v2.0.0)**  
-  Pure Python 3.10+ standard library — no `pip install`, no virtual environments required. Provides **9 unified subcommands**: `init`, `upgrade`, `query`, `register`, `update`, `rebuild`, `audit`, `scan-sessions`, and `sync`.
-- **95%+ Context Token Savings (`query`)**  
-  `toolreg.py query <keyword> --check-path --json` returns ranked top matches in ~30ms and checks your local `PATH` on the fly — eliminating the need for agents to read tens of kilobytes of raw CSV/Markdown tables.
+- **Single-File Zero-Dependency Engine (`toolreg.py` v2.1.0)**  
+  Pure Python 3.10+ standard library — no `pip install`, no virtual environments required. Provides **11 unified subcommands**: `init`, `upgrade`, `query`, `catalog`, `show`, `register`, `update`, `rebuild`, `audit`, `scan-sessions`, and `sync`.
+- **High-Recall Low-Token Lookup with Auto-Fallback (`query`)**  
+  `toolreg.py query <keyword...> --check-path --json` runs in ~30ms with weighted OR scoring, strong full-term match bonus, lightweight zero-dep CN/EN capability synonyms (e.g., `gif/动图/压制 <-> ffmpeg/video`, `pdf/ocr/论文 <-> pdf/doc`, `tts/配音 <-> audio/tts`), and live `PATH` probing. On **zero-hit** or **low-confidence** weak hits, it automatically attaches the compact capability catalog (disable with `--no-fallback`) — while remaining **100% backward compatible** with existing v2.0.0 global rules.
+- **Compact Capability Catalog (`catalog`) & Full Inspector (`show`)**  
+  - `catalog` outputs a compact category-grouped capability index (`[Category] T003 FFmpeg(剪辑/转码/动图) | T011 yt-dlp(视频下载)`) with deterministic <=18 CJK-unit truncation so ~100 active tools stay around ~1,200–1,800 tokens. Supports repeatable substring `--category`, `--full`, `--all`, `--json`, and configurable expansion limit (`--max-expand` > `registry.config.json["catalog_expand_limit"]` > default `200`). When folded, fragmented 1–2 tool categories still print ID+name inline to avoid blind spots.
+  - `show <ID...>` returns full 18-column metadata + optional live path check (`--check-path`) for one or more tool IDs.
 - **Production-Grade Guardrails & Atomic Operations**  
   - Write locks + automatic rollback on publish failure.
   - Atomic `update` subcommand for edits, retirement (`--retire`), and explicit renames (`--allow-rename`) — no more fragile LLM hand-edits on an 18-column CSV.
@@ -55,14 +58,14 @@ Heavy users of AI coding agents (**Antigravity, Claude Code, Codex, Cursor, Gemi
   Parses real executed shell tool calls (filtering out chat and documentation prose) across **Antigravity, Antigravity CLI, Codex, Claude Code, Gemini CLI, Cursor** (`jsonl` + read-only `sqlite3`), **OpenClaw**, and custom `--session-dir`, verifies local presence, and deduplicates against your master registry.
 - **Default-Enabled Multi-Client Sync Pre-Check (`sync`)**  
   Built-in `00_通用更新登记/` read-only pre-check supporting **9 check types** (`regex`, `regex_optional`, `json_field`, `skill_frontmatter_version`, `file_exists`, `exe_version`, `git_head`, `dir_sync_hash` with `ignore_files` safe mirror, and `manual_ui`) plus automatic backup ledger rotation. **Never backs up or overwrites client files without explicit user approval.**
-- **Proactive Global Rules Template**  
-  Ships with a compact 6-line rule snippet ([`references/global-rules-snippet.md`](references/global-rules-snippet.md)) so your agents automatically check before downloading and register after installing.
+- **Mandatory Consequence-Disclosure Global Rules Onboarding**  
+  Installing a Skill alone does not auto-trigger before every download. `init` and `upgrade` guide the agent to clearly explain this consequence, show the compact snippet ([`references/global-rules-snippet.md`](references/global-rules-snippet.md)) + target file path, and ask user consent before appending (never overwriting).
 
 ---
 
 ## The 5 Iron Rules
 
-1. **Check before downloading**: Always run `query <keyword> --check-path --json` before installing any reusable tool; reuse existing active entries directly.
+1. **Check before downloading**: Always run `query <keyword> --check-path --json` before installing any reusable tool; reuse existing active entries directly, and inspect the auto-fallback catalog / `show <ID>` when needed.
 2. **Never move existing tools**: Register existing tools in place so historical sessions, MCP configs, scripts, and shortcuts never break.
 3. **Never assume a missing path means deleted**: A missing path may simply mean the tool moved or a client upgraded its hash subdirectory — always verify locally first.
 4. **Never back up or overwrite silently during multi-client sync**: Run `sync --check-only` first, present a concise summary and backup recommendation, and only run `--apply` after explicit user confirmation.
@@ -86,7 +89,7 @@ git clone https://github.com/1dream1436/agent-tool-registry.git ~/.claude/skills
 
 ### Option 2: Download Release Bundle (ZIP + SHA256)
 
-1. Download `agent-tool-registry-v2.0.0.zip` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/1dream1436/agent-tool-registry/releases/tag/v2.0.0).
+1. Download `agent-tool-registry-v2.1.0.zip` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/1dream1436/agent-tool-registry/releases/tag/v2.1.0).
 2. Verify the checksum and extract the `agent-tool-registry/` folder into your skills directory (e.g., `~/.agents/skills/agent-tool-registry` or `~/.claude/skills/agent-tool-registry`).
 
 ---
@@ -102,16 +105,23 @@ python3 scripts/toolreg.py init --target ~/ToolRegistry
 # 2. Or non-destructively upgrade an existing registry to the unified engine
 python3 scripts/toolreg.py upgrade --root ~/ToolRegistry
 
-# 3. Fast ~30ms lookup before downloading anything (saves 95%+ tokens)
+# 3. High-recall ~30ms lookup with CN/EN synonyms & auto-fallback capability catalog
 python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py query ffmpeg --check-path --json
 
-# 4. Concurrent read-only audit of unregistered local tools & MCP servers
+# 4. Browse compact capability catalog (repeatable substring --category, configurable --max-expand)
+python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py catalog
+python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py catalog --category MCP --category 视频
+
+# 5. Inspect full details + live path check for specific tool IDs
+python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py show T001 T002 --check-path
+
+# 6. Concurrent read-only audit of unregistered local tools & MCP servers
 python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py audit
 
-# 5. Mine past Agent sessions for already-installed reusable tools
+# 7. Mine past Agent sessions for already-installed reusable tools
 python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py scan-sessions --verified-only
 
-# 6. Register a tool (single or batch)
+# 8. Register a tool (single or batch)
 python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py register \
   --path "/path/to/tool" \
   --category "Developer Tools" \
@@ -119,14 +129,14 @@ python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py register \
   --entry "tool --help" \
   --notes "Gotchas or path constraints"
 
-# 7. Atomically update, rename, or retire an existing entry
-python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py update --id T001 --set 登记版本=2.0.0
+# 9. Atomically update, rename, or retire an existing entry
+python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py update --id T001 --set 登记版本=2.1.0
 python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py update --id T001 --retire "已替代：T002"
 
-# 8. Multi-client Skill/MCP read-only sync pre-check
+# 10. Multi-client Skill/MCP read-only sync pre-check
 python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py sync --check-only
 
-# 9. Validate or rebuild generated human/agent indexes
+# 11. Validate or rebuild generated human/agent indexes
 python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py rebuild --check
 ```
 
@@ -137,8 +147,10 @@ python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py rebuild --check
 | Subcommand | Description | Read-Only? |
 | --- | --- | --- |
 | `init` | Bootstrap a new registry directory (`--no-sync` to disable multi-client sync scaffold) | Writes new dir |
-| `upgrade` | Non-destructively upgrade an existing registry to `toolreg.py` v2.0.0 | Engine only |
-| `query` | Sub-30ms ranked lookup + local `PATH` probe (`--check-path`, `--json`) | ✅ Read-only |
+| `upgrade` | Non-destructively upgrade an existing registry to `toolreg.py` v2.1.0 | Engine only |
+| `query` | Weighted OR + CN/EN synonym lookup + `PATH` probe + auto-fallback catalog (`--check-path`, `--no-fallback`, `--max-expand`, `--json`) | ✅ Read-only |
+| `catalog` | Compact category-grouped capability index (`--category` repeatable substring, `--max-expand`, `--full`, `--all`, `--json`) | ✅ Read-only |
+| `show` | Full metadata + optional live path verification for one or more tool IDs (`show <ID...> --check-path --json`) | ✅ Read-only |
 | `register` | Register a single tool or `--batch <items.json\|csv>` with version probing | Atomic write |
 | `update` | Atomically edit fields (`--set`), retire (`--retire`), or rename (`--allow-rename`) | Atomic write |
 | `rebuild` | Validate (`--check`) or rebuild dual human/agent indexes from master CSV | `--check` only |
@@ -148,9 +160,11 @@ python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py rebuild --check
 
 ---
 
-## Proactive Global Rules
+## Proactive Global Rules (Mandatory Final Step After `init`)
 
-To make your AI agents check the registry automatically **before** downloading tools without waiting for manual invocation, copy the compact 6-line rule template from [`references/global-rules-snippet.md`](references/global-rules-snippet.md) into your agent's global rules file:
+Installing the Skill alone does **not** guarantee your AI agent checks the registry before every download — without global rules, you must manually remind the AI every time and will almost certainly forget. Append the compact rule snippet from [`references/global-rules-snippet.md`](references/global-rules-snippet.md) (after explicit user consent; never overwrite existing rules):
+
+> **Zero-Edit Upgrade Note**: If your global rules already call `toolreg query ... --check-path --json`, upgrading to v2.1.0 requires **zero edits** — weighted OR scoring, CN/EN synonyms, and auto-fallback capability catalog work automatically.
 
 | Agent / Client | Global Rules Location |
 | --- | --- |
@@ -174,11 +188,11 @@ agent-tool-registry/
 ├── SECURITY.md                          # Bilingual security policy
 ├── LICENSE                              # MIT License
 ├── references/
-│   ├── global-rules-snippet.md          # 6-line proactive global rules template
+│   ├── global-rules-snippet.md          # Proactive global rules template & consent onboarding guide
 │   └── schema-and-rules.md              # 18-column CSV schema, 9 sync check types & session log sources
 ├── scripts/
-│   ├── toolreg.py                       # Single-file zero-dependency Python 3.10+ engine (v2.0.0)
-│   └── test_registry.py                 # 29-case adversarial end-to-end test suite
+│   ├── toolreg.py                       # Single-file zero-dependency Python 3.10+ engine (v2.1.0)
+│   └── test_registry.py                 # 40-case adversarial end-to-end test suite
 └── .github/
     ├── workflows/ci.yml                 # Cross-platform CI (Ubuntu / Windows / macOS × Python 3.10 & 3.12)
     ├── ISSUE_TEMPLATE/                  # Bilingual bug report & feature request templates
@@ -189,7 +203,7 @@ agent-tool-registry/
 
 ## Running Tests
 
-Run the built-in 29-case adversarial test suite (zero external test dependencies, uses `unittest`):
+Run the built-in 40-case adversarial test suite (zero external test dependencies, uses `unittest`):
 
 ```bash
 python3 scripts/test_registry.py
