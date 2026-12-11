@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/1dream1436/agent-tool-registry/releases/tag/v2.1.0"><img src="https://img.shields.io/badge/version-2.1.0-blue.svg" alt="Version 2.1.0"></a>
+  <a href="https://github.com/1dream1436/agent-tool-registry/releases"><img src="https://img.shields.io/badge/version-2.2.0-blue.svg" alt="Version 2.2.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-3776AB.svg?logo=python&logoColor=white" alt="Python 3.10+">
   <img src="https://img.shields.io/badge/dependencies-zero%20(stdlib%20only)-brightgreen.svg" alt="Zero Dependencies">
@@ -40,12 +40,17 @@
 
 `agent-tool-registry` 把一套经过长期实战打磨的纯文件工具登记表封装成 **单文件零依赖 Python 引擎（`scripts/toolreg.py`）+ 开放标准 Agent Skill（`SKILL.md`，遵循 [agentskills.io](https://agentskills.io) 规范）**，开箱即用、跨平台（Windows / macOS / Linux）、零侵入。
 
+> **同名区分说明（非 PyPI 上的 `atr` 包）**  
+> 本项目（`1dream1436/agent-tool-registry`）是一个**纯文件、零依赖的本机工具账本与开放标准 Skill**，用来记录你电脑里已经装过的 CLI、仓库、MCP 与踩坑注意；与 PyPI 上的同名包 `agent-tool-registry`（`atr`，面向自主 Agent 的分布式运行时工具市场与 Docker 沙箱执行层）**不是同一个项目**。**请勿使用 `pip install agent-tool-registry` 安装本项目**，请通过下文 `git clone` 或 GitHub Releases 安装。
+
 ---
 
 ## 核心特性
 
-- **单文件零依赖统一引擎（`toolreg.py` v2.1.0）**  
+- **单文件零依赖统一引擎（`toolreg.py` v2.2.0）**  
   纯 Python 3.10+ 标准库，无需安装任何第三方包；提供 `init`、`upgrade`、`query`、`catalog`、`show`、`register`、`update`、`rebuild`、`audit`、`scan-sessions`、`sync` 共 **11 大子命令**。
+- **原生双语布局与英文适配（`--lang zh` / `--lang en`）**  
+  支持在初始化时选择英文布局（`init --lang en`：生成 `02_registry/tools_master.csv`、`01_index/tool_index.md`、`00_sync/`、`90_history/`、英文 snake_case 表头、`active`/`retired` 状态与全英文 CLI/索引输出），也完全兼容默认中文布局（`--lang zh`）；`update --set` 同时识别中英文列名，并可通过 `TOOLREG_LANG=en|zh` 覆盖终端输出语言。
 - **高召回 + 自动回退能力目录的毫秒级查重（`query`）**  
   `toolreg.py query <关键词...> --check-path --json` 在 ~30ms 内完成加权 OR 检索、全词命中强加权、轻量零依赖中英同义词扩展（如 `动图/压制/转码 <-> ffmpeg/video`、`论文/ocr <-> pdf/doc`、`配音/语音 <-> audio/tts`）与本机 `PATH` 探查；当出现**零命中（`zero_hit`）**或**低置信度弱命中（`low_confidence`）**时自动附带紧凑能力目录（可用 `--no-fallback` 关闭），且对既有 v2.0.0 全局规则 **100% 零改动向后兼容**。
 - **紧凑能力目录（`catalog`）与完整详情查看（`show`）**  
@@ -64,6 +69,20 @@
   内置 `00_通用更新登记/` 只读预检，支持 **9 种检查类型**（`regex`、`regex_optional`、`json_field`、`skill_frontmatter_version`、`file_exists`、`exe_version`、`git_head`、`dir_sync_hash` 含 `ignore_files` 安全镜像同步、`manual_ui`）以及备份台账自动轮转回写；**默认绝不擅自备份或覆盖任何客户端文件**。
 - **明确的全局规则接入收尾引导**  
   仅装 Skill 不会每次下载前自动触发。`init` / `upgrade` 会明确提示 Agent 向用户说明后果，展示精简规则（[`references/global-rules-snippet.md`](references/global-rules-snippet.md)）与目标文件路径，征得同意后仅追加写入（绝不覆盖）。
+
+---
+
+## 与常见替代方案对比
+
+为什么不直接手写一份 `tools.md`、交给 Agent 通用记忆，或者用规则同步工具？它们解决的是不同层面的问题：
+
+| 方案 | 核心定位 | 装前查重与 Token 成本 | 路径核验与避坑记忆 | 自动发现（`audit` / `scan-sessions`） | 多端配置同步 |
+|---|---|---|---|---|---|
+| **`agent-tool-registry`** | **跨 Agent 共享的本机已装工具账本与调用记忆** | ~30ms 加权 OR + 中英同义词 + 未命中自动附带紧凑能力目录（~100 条约 1.2k–1.8k tokens） | **支持**（`--check-path`、专项登记文档、原子 `update` / `--retire`） | **支持**（并发盘点 + 7+ Agent 真实 Shell 调用历史挖掘） | 只读预检 + 用户确认后 `--apply --backup`（含台账轮转） |
+| **手写 `tools.md` + Skill** | 静态人工维护的工具清单 | 整份文件读入上下文；无同义词，条目一多 Token 膨胀 | 仅靠人工；LLM 易改坏或漏看 | 无（全靠手动增删） | 无 |
+| **通用 Agent 记忆**（如 `agentmemory`） | 跨会话对话事实与项目决策 | 向量/关键词召回通用片段 | 无本地路径核验、PE 版本探测或固定 ID 生命周期 | 不扫描本机包管理器、MCP 配置或历史安装命令 | 无 |
+| **规则/配置同步工具**（如 `ruler`、`rulesync`） | 将 `AGENTS.md`、规则与 MCP 配置编译/软链到各客户端 | 非工具登记账本 | 无（不记录任意本地工具、仓库、二进制路径与踩坑） | 无 | **深度**（强项在规则/MCP 分发，可与本账本互补共存） |
+| **命令速查工具**（如 `navi`、`pet`） | 面向人类终端的命令片段检索 | `fzf` 交互检索，非 Agent 查重流程 | 无 | 无 | 无 |
 
 ---
 
@@ -91,7 +110,7 @@ git clone https://github.com/1dream1436/agent-tool-registry.git ~/.claude/skills
 
 ### 方式二：下载 Release 压缩包（含 SHA256 校验）
 
-1. 前往 [GitHub Releases](https://github.com/1dream1436/agent-tool-registry/releases/tag/v2.1.0) 下载 `agent-tool-registry-v2.1.0.zip` 与 `SHA256SUMS.txt`。
+1. 前往 [GitHub Releases](https://github.com/1dream1436/agent-tool-registry/releases) 下载最新 Release 压缩包与 `SHA256SUMS.txt`。
 2. 校验哈希后解压，将 `agent-tool-registry/` 目录放入你的 Agent 技能目录（如 `~/.agents/skills/agent-tool-registry` 或 `~/.claude/skills/agent-tool-registry`）。
 
 ---
@@ -101,8 +120,8 @@ git clone https://github.com/1dream1436/agent-tool-registry.git ~/.claude/skills
 > Windows 下可按需将 `python3` 替换为 `python` 或 `py -3`。
 
 ```bash
-# 1. 从零初始化本机工具登记表（默认启用 00_通用更新登记 多端同步预检）
-python3 scripts/toolreg.py init --target ~/ToolRegistry
+# 1. 从零初始化本机工具登记表（英文环境可用 --lang en 生成全英文目录与表头）
+python3 scripts/toolreg.py init --target ~/ToolRegistry --lang zh
 
 # 2. 或将既有登记表无损升级到统一引擎（不动任何用户数据）
 python3 scripts/toolreg.py upgrade --root ~/ToolRegistry
@@ -148,8 +167,8 @@ python3 ~/ToolRegistry/01_工具索引/维护/toolreg.py rebuild --check
 
 | 子命令 | 功能说明 | 是否只读 |
 | --- | --- | --- |
-| `init` | 从零初始化登记表目录结构（加 `--no-sync` 可关闭多端同步模块） | 创建新目录 |
-| `upgrade` | 无损升级既有登记表至 `toolreg.py` v2.1.0（保留自定义配置） | 仅更新引擎 |
+| `init` | 从零初始化登记表目录结构（支持 `--lang zh\|en`、`--no-sync`、`--portable-dir`） | 创建新目录 |
+| `upgrade` | 无损升级既有登记表至 `toolreg.py` v2.2.0（保留自定义配置与语言布局） | 仅更新引擎 |
 | `query` | 加权 OR + 中英同义词查重 + `PATH` 探查 + 自动回退能力目录（`--check-path`, `--no-fallback`, `--max-expand`, `--json`） | ✅ 只读 |
 | `catalog` | 紧凑按类能力目录（`--category` 可重复子串匹配、`--max-expand`、`--full`、`--all`、`--json`） | ✅ 只读 |
 | `show` | 按一个或多个 ID 返回完整详情 + 可选实时路径检查（`show <ID...> --check-path --json`） | ✅ 只读 |
@@ -193,8 +212,8 @@ agent-tool-registry/
 │   ├── global-rules-snippet.md          # 主动触发全局规则模板与后果告知接入指引
 │   └── schema-and-rules.md              # 主表 18 列字段定义、9 种同步检查类型与会话日志源
 ├── scripts/
-│   ├── toolreg.py                       # 单文件零依赖 Python 3.10+ 引擎（v2.1.0）
-│   └── test_registry.py                 # 40 项自动化对抗测试套件
+│   ├── toolreg.py                       # 单文件零依赖 Python 3.10+ 引擎（v2.2.0）
+│   └── test_registry.py                 # 41 项自动化对抗测试套件
 └── .github/
     ├── workflows/ci.yml                 # 跨平台 CI（Ubuntu / Windows / macOS × Python 3.10 & 3.12）
     ├── ISSUE_TEMPLATE/                  # 英汉双语 Bug 反馈与功能建议模板
@@ -205,7 +224,7 @@ agent-tool-registry/
 
 ## 运行自动化测试
 
-内置 40 项端到端对抗测试套件（纯 `unittest`，零外部依赖）：
+内置 41 项端到端对抗测试套件（纯 `unittest`，零外部依赖）：
 
 ```bash
 python3 scripts/test_registry.py

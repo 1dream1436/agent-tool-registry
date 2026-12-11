@@ -873,7 +873,8 @@ class ToolRegAdversarialTests(unittest.TestCase):
 
         cfg = json.loads((fresh / "registry.config.json").read_text(encoding="utf-8-sig"))
         self.assertEqual(cfg["catalog_expand_limit"], 200)
-        self.assertEqual(cfg["engine_version"], "2.1.0")
+        self.assertEqual(cfg["engine_version"], load_engine().ENGINE_VERSION)
+        self.assertEqual(cfg["lang"], "zh")
 
         # Remove catalog_expand_limit to simulate v2.0.0 config, then upgrade
         del cfg["catalog_expand_limit"]
@@ -886,7 +887,7 @@ class ToolRegAdversarialTests(unittest.TestCase):
         self.assertIn("仅装 Skill 不会每次自动触发", r_up.stdout)
         cfg_up = json.loads((fresh / "registry.config.json").read_text(encoding="utf-8-sig"))
         self.assertEqual(cfg_up["catalog_expand_limit"], 200)
-        self.assertEqual(cfg_up["engine_version"], "2.1.0")
+        self.assertEqual(cfg_up["engine_version"], load_engine().ENGINE_VERSION)
 
     def test_40_catalog_token_budget_100_tools(self) -> None:
         cats = [f"工具类别{i:02d}" for i in range(1, 13)]
@@ -908,6 +909,124 @@ class ToolRegAdversarialTests(unittest.TestCase):
         # Significantly smaller than raw CSV index
         raw_csv_len = len(self.outputs[0].read_text(encoding="utf-8-sig"))
         self.assertLess(len(r.stdout), raw_csv_len * 0.25)
+
+    def test_41_english_layout_end_to_end_and_env_lang(self) -> None:
+        en_reg = self.base / "EnRegistry"
+        r_init = run_cli(ENGINE_PATH, "init", "--target", str(en_reg), "--lang", "en", "--portable-dir", str(self.tools))
+        self.assertEqual(r_init.returncode, 0, r_init.stdout + r_init.stderr)
+        self.assertIn("[Mandatory Next Step · Connect Global Rules]", r_init.stdout)
+        self.assertIn("Installing a Skill alone does NOT auto-trigger", r_init.stdout)
+
+        en_script = en_reg / "01_index" / "maintenance" / "toolreg.py"
+        en_master = en_reg / "02_registry" / "tools_master.csv"
+        en_index_csv = en_reg / "01_index" / "tool_index.csv"
+        en_index_md = en_reg / "01_index" / "tool_index.md"
+        en_shim = en_reg / "00_sync" / "sync_check.py"
+        for p in (en_script, en_master, en_index_csv, en_index_md, en_shim, en_reg / "00_START_HERE.md"):
+            self.assertTrue(p.is_file(), f"missing English layout file: {p}")
+
+        cfg = json.loads((en_reg / "registry.config.json").read_text(encoding="utf-8-sig"))
+        self.assertEqual(cfg["lang"], "en")
+
+        # Register two tools (default status should be 'active')
+        r_reg1 = run_cli(
+            en_script,
+            "register",
+            "--path",
+            str(self.tool_a),
+            "--category",
+            "Dev Tools",
+            "--purpose",
+            "Alpha CLI helper",
+            "--entry",
+            "alpha --help",
+        )
+        self.assertEqual(r_reg1.returncode, 0, r_reg1.stdout + r_reg1.stderr)
+        self.assertIn("Registered T001", r_reg1.stdout)
+
+        r_reg2 = run_cli(
+            en_script,
+            "register",
+            "--path",
+            str(self.tool_b),
+            "--category",
+            "Data",
+            "--purpose",
+            "Beta Python utility",
+        )
+        self.assertEqual(r_reg2.returncode, 0, r_reg2.stdout + r_reg2.stderr)
+
+        # Verify English CSV headers and status values
+        master_rows = self.read_csv(en_master)
+        self.assertEqual(len(master_rows), 2)
+        self.assertIn("name", master_rows[0])
+        self.assertIn("status", master_rows[0])
+        self.assertNotIn("名称", master_rows[0])
+        self.assertEqual(master_rows[0]["status"], "active")
+
+        md_text = en_index_md.read_text(encoding="utf-8")
+        self.assertIn("# Tool Index", md_text)
+        self.assertIn("## Paths to Review", md_text)
+
+        # Query + zero-hit fallback + show + catalog in English
+        r_q = run_cli(en_script, "query", "alpha", "--check-path")
+        self.assertEqual(r_q.returncode, 0, r_q.stderr)
+        self.assertIn("Matched 1", r_q.stdout)
+        self.assertIn("[Exists]", r_q.stdout)
+
+        r_zf = run_cli(en_script, "query", "nonexistent_en_xyz")
+        self.assertEqual(r_zf.returncode, 0, r_zf.stderr)
+        self.assertIn("[Auto-fallback: zero hits]", r_zf.stdout)
+        self.assertIn("Auto-attached compact capability catalog", r_zf.stdout)
+
+        r_cat = run_cli(en_script, "catalog")
+        self.assertEqual(r_cat.returncode, 0, r_cat.stderr)
+        self.assertIn("Tool capability catalog", r_cat.stdout)
+
+        r_show = run_cli(en_script, "show", "T001", "--check-path")
+        self.assertEqual(r_show.returncode, 0, r_show.stderr)
+        self.assertIn("Live check: Exists", r_show.stdout)
+
+        # Update using English field name & retire shortcut
+        r_upd = run_cli(en_script, "update", "--id", "T001", "--set", "version=3.0.0", "--retire", "retired")
+        self.assertEqual(r_upd.returncode, 0, r_upd.stderr)
+        self.assertIn("Atomically updated T001", r_upd.stdout)
+        d_after = json.loads(run_cli(en_script, "query", "alpha", "--json").stdout)
+        self.assertEqual(d_after["matched"], 0)
+        d_all = json.loads(run_cli(en_script, "query", "alpha", "--all", "--json").stdout)
+        self.assertEqual(d_all["matched"], 1)
+        self.assertIn("## Retired or Superseded", en_index_md.read_text(encoding="utf-8"))
+
+        # Audit export uses English headers
+        r_aud = run_cli(en_script, "audit", "--scan-root", str(self.tools), "--skip-packages", "--export")
+        self.assertEqual(r_aud.returncode, 0, r_aud.stderr)
+        reports = list((en_reg / "02_registry").glob("audit_report_*.csv"))
+        self.assertEqual(len(reports), 1)
+        with reports[0].open(encoding="utf-8-sig", newline="") as fh:
+            self.assertEqual(csv.DictReader(fh).fieldnames, ["category", "name", "type", "location", "signal", "last_modified"])
+
+        # Sync via English shim
+        r_sync = run_cli(en_shim, "--check-only")
+        self.assertEqual(r_sync.returncode, 0, r_sync.stderr)
+        self.assertIn("[Sync check OK]", r_sync.stdout)
+
+        # Upgrade preserves English layout
+        r_up = run_cli(ENGINE_PATH, "upgrade", "--root", str(en_reg))
+        self.assertEqual(r_up.returncode, 0, r_up.stderr)
+        self.assertIn("Non-destructively upgraded", r_up.stdout)
+
+        # Whole-folder relocation works for English layout
+        moved_en = self.base / "EnRegistryMoved"
+        shutil.move(str(en_reg), str(moved_en))
+        r_rb = run_cli(moved_en / "01_index" / "maintenance" / "toolreg.py", "rebuild", "--check")
+        self.assertEqual(r_rb.returncode, 0, r_rb.stdout + r_rb.stderr)
+        self.assertIn("[--check] No files written.", r_rb.stdout)
+
+        # TOOLREG_LANG=en overrides CLI output on Chinese registry without changing disk layout
+        r_env = run_cli(self.script, "query", "alpha", "--check-path", env_extra={"TOOLREG_LANG": "en"})
+        self.assertEqual(r_env.returncode, 0, r_env.stderr)
+        self.assertIn("Matched 1", r_env.stdout)
+        self.assertIn("[Exists]", r_env.stdout)
 
 
 if __name__ == "__main__":

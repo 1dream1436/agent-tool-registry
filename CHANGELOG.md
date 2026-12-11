@@ -7,6 +7,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ---
 
+## [2.2.0] - 2026-12-11
+
+### Added / 新增
+- **Full English Registry Layout & CLI Localization (`--lang en` / `TOOLREG_LANG`)** / **全英文目录布局与 CLI 适配**：
+  - `init --lang en` scaffolds an English-native registry (`02_registry/tools_master.csv`, `01_index/tool_index.csv` & `tool_index.md`, `00_sync/`, `90_history/`, `00_START_HERE.md`), English snake_case CSV headers, `active` / `retired` default statuses, English detail docs, and English onboarding notices.
+  - `update --set` now accepts both English (`version`, `notes`, `status`, etc.) and Chinese field names via `canonical_field()`, and `TOOLREG_LANG=en|zh` overrides CLI output language on any registry.
+  - `upgrade` preserves each registry's detected layout (`zh` or `en`) non-destructively.
+- **Documentation Clarity & Comparison Table** / **同名区分与方案对比表**：
+  - Added an explicit distinction from the unrelated PyPI package `agent-tool-registry` (`atr`) and a comparison matrix against `tools.md` + Skill, generic agent memory (`agentmemory`), rule/config syncers (`ruler` / `rulesync`), and human cheatsheet CLIs (`navi` / `pet`).
+- **41-Case Adversarial Test Suite (`scripts/test_registry.py`)** / **扩展至 41 项自动化测试**：Added `test_41_english_layout_end_to_end_and_env_lang` covering English init/register/query/fallback/show/update/audit-export/sync/upgrade/relocation and `TOOLREG_LANG` override.
+
+---
+
 ## [2.1.0] - 2026-12-11
 
 ### Added / 新增

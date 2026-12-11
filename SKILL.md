@@ -4,15 +4,15 @@ description: Initialize, query, browse catalog, inspect details, register, audit
 license: MIT
 compatibility: Python 3.10+ standard library only (zero external dependencies); Windows, macOS, and Linux.
 metadata:
-  version: "2.1.0"
+  version: "2.2.0"
 ---
 
 # agent-tool-registry
 
-轻量、零侵入、纯文件 + 单文件零依赖 Python 引擎（`toolreg.py` v2.1.0）的本机工具登记体系：
-- **不搬动已有工具目录**，用唯一主表 `02_登记明细/工具登记主表.csv` 驱动人类/Agent 双索引；
+轻量、零侵入、纯文件 + 单文件零依赖 Python 引擎（`toolreg.py` v2.2.0）的本机工具登记体系（注：本 Skill 与 PyPI 同名运行时框架 `atr` 无关，为本机纯文件工具账本）：
+- **不搬动已有工具目录**，支持中文默认布局（`02_登记明细/工具登记主表.csv`）与英文布局（`init --lang en`：`02_registry/tools_master.csv`），驱动人类/Agent 双索引；
 - **高召回 + 省 95%+ 上下文 Token**：`query` 支持加权 OR 排序、全词命中强加权、轻量中英同义词扩展，以及未命中/低置信度时**自动回退紧凑能力目录**（零盲区、不漏已有工具）；搭配 `catalog` 与 `show <ID>` 精准浏览与查看详情；
-- **默认启用多端同步预检**：`00_通用更新登记/` 只读比对共用 Skill/MCP 并维护备份台账；
+- **默认启用多端同步预检**：`00_通用更新登记/`（或英文版 `00_sync/`）只读比对共用 Skill/MCP 并维护备份台账；
 - **结构化历史会话挖掘**：只解析真实执行过的 Shell Tool-Call，过滤聊天/文档噪音。
 
 ## Python 解释器解析约定（跨平台必读）
@@ -27,7 +27,7 @@ metadata:
 2. **禁止擅自移动已有工具**：已有工具一律原地登记，防止历史会话、MCP 配置、脚本或快捷方式断链。
 3. **路径缺失不得直接判停用或已删**：工具路径、多端落点或备份路径找不到时，可能是挪了位置或客户端升级换了哈希子目录，**必须先本机排查确认**。
 4. **多端同步禁止擅自备份或覆盖**：调用多端共用 Skill/MCP 前先运行 `sync --check-only`；发现落后、需 UI 人工核对或待清理备份时，先向用户汇报摘要与备份建议，**由用户拍板后再决定是否 `--apply --target <ID> [--backup]`**。
-5. **用 `register` / `update` 维护，不手改生成索引、不删已有 ID**：停用/替代统一走 `update --id T0xx --retire "停用|已替代：T0yy"`。
+5. **用 `register` / `update` 维护，不手改生成索引、不删已有 ID**：停用/替代统一走 `update --id T0xx --retire "停用|已替代：T0yy"`（英文库可用 `"retired"` / `"superseded: T0yy"`）。
 
 ---
 
@@ -35,22 +35,22 @@ metadata:
 
 ### 1. 从无到有一键初始化（或无损升级既有登记表）
 
-- **新用户建库**（仅确认存放目录 + 可选扁平便携工具目录；`00_通用更新登记` 默认启用，仅用户明确要求才加 `--no-sync`）：
+- **新用户建库**（确认存放目录、语言布局 `--lang zh|en` 及可选扁平便携工具目录；多端同步预检默认启用，仅用户明确要求才加 `--no-sync`）：
   ```bash
-  <PY> "<skill_dir>/scripts/toolreg.py" init --target "<登记表根目录>" [--portable-dir "<可选扁平目录>"]
+  <PY> "<skill_dir>/scripts/toolreg.py" init --target "<登记表根目录>" [--lang en|zh] [--portable-dir "<可选扁平目录>"]
   ```
-- **已有旧登记表升级到统一引擎**（不动任何用户 CSV/文档，保留既有 `catalog_expand_limit` 等配置）：
+- **已有旧登记表升级到统一引擎**（自动识别既有中文或英文布局，不动任何用户 CSV/文档，保留 `catalog_expand_limit` 等配置）：
   ```bash
   <PY> "<skill_dir>/scripts/toolreg.py" upgrade --root "<既有登记表根目录>"
   ```
-- **首轮盘点（只读，展示候选清单由用户确认后再批量登记）**：
+- **首轮盘点（只读，展示候选清单由用户确认后再批量登记）**（英文库路径为 `01_index/maintenance/toolreg.py`）：
   ```bash
   <PY> "<root>/01_工具索引/维护/toolreg.py" audit
   <PY> "<root>/01_工具索引/维护/toolreg.py" scan-sessions --verified-only
   ```
 - **【收尾必做 · 不可跳过】接入主动触发全局规则**：
   `init` 或 `upgrade` 完成后，**必须**读取 [global-rules-snippet.md](references/global-rules-snippet.md) 完成以下告知与确认流程（绝不要当成“按需可选”顺口略过）：
-  1. **若为 `upgrade` 且用户全局规则已接入 `toolreg query`**：明确告知用户**无需修改现有全局规则**，v2.1.0 的加权 OR 检索、同义词扩展与自动回退能力目录已自动生效。
+  1. **若为 `upgrade` 且用户全局规则已接入 `toolreg query`**：明确告知用户**无需修改现有全局规则**，加权 OR 检索、同义词扩展与自动回退能力目录已自动生效。
   2. **若为新初始化（`init`）或尚未接入全局规则**：必须明确向用户说明后果——**仅安装 Skill 不会在每次下载工具前自动触发；不接入全局规则，之后每次装工具都要手动提醒 AI 查表，实际使用中几乎一定会忘记；只有接入全局规则才能真正做到下载前自动查重、装完自动登记**。随后展示拟追加的精简规则与对应全局规则文件路径，**征得用户明确同意后仅追加写入（绝不覆盖原有规则）**。
 
 ### 2. 日常查重、浏览能力目录与查看详情（高频首选，30ms）
@@ -83,10 +83,10 @@ metadata:
 ```
 多条确认后批量入表（只备份一次、只重建一次索引）：`register --batch <items.json|csv>`。
 
-### 4. 原子修订 / 停用 / 改名（替代手改 18 列 CSV）
+### 4. 原子修订 / 停用 / 改名（替代手改 18 列 CSV，同时支持中英文列名）
 
 ```bash
-<PY> "<root>/01_工具索引/维护/toolreg.py" update --id T012 --set 登记版本=2.5.0 --set 限制与注意="..."
+<PY> "<root>/01_工具索引/维护/toolreg.py" update --id T012 --set version=2.5.0 --set notes="..."
 <PY> "<root>/01_工具索引/维护/toolreg.py" update --id T012 --retire "已替代：T089"
 <PY> "<root>/01_工具索引/维护/toolreg.py" update --id T012 --set 名称=新名称 --allow-rename
 ```

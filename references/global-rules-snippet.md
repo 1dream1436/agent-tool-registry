@@ -22,6 +22,20 @@
 
 ---
 
+## English Snippet (for `--lang en` registries)
+
+> Replace `<REGISTRY_DIR>` with your English registry path (e.g. `~/ToolRegistry`) and `<PY>` with your local Python 3.10+ executable.
+
+```markdown
+## Local Tool Registry Rules
+1. Before downloading or installing any reusable CLI tool, repo, or skill, run `<PY> "<REGISTRY_DIR>/01_index/maintenance/toolreg.py" query <keywords> --check-path --json` (auto-attaches a compact capability catalog on zero/weak hits; use `catalog` or `show <ID>` as needed) and reuse existing tools instead of reinstalling.
+2. After installing a new reusable tool, register it via `<PY> "<REGISTRY_DIR>/01_index/maintenance/toolreg.py" register --path <path> --category <category> --purpose <purpose> --entry <cmd> --notes <gotchas>`; edit or retire via `toolreg.py update`.
+3. Never move existing tool directories; if a registered path is missing, check locally whether it moved or a client upgraded folders before marking it retired.
+4. Before invoking Skills or MCP servers shared across agents, run `<PY> "<REGISTRY_DIR>/01_index/maintenance/toolreg.py" sync --check-only`; never back up or overwrite client files without explicit user approval.
+```
+
+---
+
 ## 主流 Agent 的全局规则文件位置
 
 | Agent / 客户端 | 全局规则文件位置 |
